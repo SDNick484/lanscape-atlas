@@ -16,6 +16,11 @@
  * in memory until "Save changes" sends one POST /floorplan/placements; a 409 (stale)
  * reloads the page with the server's message.
  *
+ * Keyboard (and touch-free) placement: Tab to a device in the list and press Enter (or
+ * Space) to pick it up. A preview point appears in a room; the arrow keys move it (Shift
+ * for bigger steps), PageUp / PageDown or the Room list pick the room, Enter drops it and
+ * Escape cancels. The result is announced in the status line, which is a live region.
+ *
  * Layout mode: click to add corners, close on the first corner or "Close room",
  * then name the room; the plain HTML form posts it to /floorplan/rooms. A new blank
  * plan opens in Layout mode (?layout=1).
@@ -53,6 +58,7 @@
   var SVGNS = "http://www.w3.org/2000/svg";
   var EPS = 1e-12; // same as lanscape_atlas.floorplan.geometry._EPS
   var NUDGE = 0.005;
+  var BIG_NUDGE = 0.025; // Shift + arrow
   var UNNAMED = "(unnamed)";
 
   var FP = (window.LanscapeFP = window.LanscapeFP || {});
@@ -85,6 +91,9 @@
   var foundRoom = null; // place id highlighted by a search pick
   var foundTray = null; // device id whose tray entry a search pick highlighted
   var draw = null; // the Draw mode instance (floorplan-draw.js) once there is a plan
+  var carry = null; // keyboard placement in progress: {id, roomId, x, y}
+  var carryEl = document.getElementById("fp-carry");
+  var carryRoomEl = document.getElementById("fp-carry-room");
 
   // ----------------------------------------------------------- geometry
   // Port of floorplan/geometry.py: points on an edge or vertex count as inside.
@@ -304,6 +313,8 @@
     }
     var i, els = svg.querySelectorAll("circle.fp-dev");
     for (i = 0; i < els.length; i += 1) { els[i].setAttribute("r", size(0.9)); }
+    els = svg.querySelectorAll("circle.fp-carry-pt");
+    for (i = 0; i < els.length; i += 1) { els[i].setAttribute("r", size(1.1)); }
     els = svg.querySelectorAll(".fp-draft circle");
     for (i = 0; i < els.length; i += 1) {
       els[i].setAttribute("r", size(els[i].classList.contains("fp-draft-start") ? 1.1 : 0.5));
@@ -414,10 +425,25 @@
       svg.appendChild(draw.layers.lengths);
     }
     svg.appendChild(gDevs);
+    if (carry) {
+      svg.appendChild(drawCarry());
+    }
     svg.appendChild(drawDraft());
     if (draw) {
       svg.appendChild(draw.layers.overlay);
     }
+  }
+
+  // The preview point of a device being placed from the keyboard.
+  function drawCarry() {
+    var g = svgEl("g", { "class": "fp-carry" });
+    g.appendChild(svgEl("circle", {
+      "class": "fp-carry-pt",
+      cx: (carry.x * plan.width).toFixed(2),
+      cy: (carry.y * plan.height).toFixed(2),
+      r: size(1.1),
+    }));
+    return g;
   }
 
   function drawDraft() {
@@ -538,6 +564,14 @@
     li.className = "fp-item" + (dirty[d.id] ? " dirty" : "") + (d.online ? "" : " offline") +
       (foundTray === d.id ? " fp-found" : "");
     li.setAttribute("data-tray-device", String(d.id));
+    if (svg && plan && mode === "place") {
+      // Reachable from the keyboard: Enter picks the device up (see "keyboard placement").
+      li.tabIndex = 0;
+      li.setAttribute("aria-label", label(d.name) + ", press Enter to place on the plan");
+      if (carry && carry.id === d.id) {
+        li.classList.add("fp-carrying");
+      }
+    }
     var name = document.createElement("span");
     name.className = "fp-name";
     name.textContent = label(d.name);
@@ -683,6 +717,7 @@
   // ------------------------------------------------- pointer: tray items
 
   function dragFromTray(evt, d) {
+    cancelCarry(false); // a pointer drag replaces a keyboard placement
     var ghost = document.createElement("div");
     ghost.className = "fp-ghost";
     ghost.textContent = label(d.name);
@@ -748,12 +783,236 @@
     }
   }
 
+  // ------------------------------------------------- keyboard placement
+
+  // A point well inside a room: its centroid, or the nearest grid point that is inside
+  // when the room is concave and the centroid falls outside.
+  function anchorIn(poly) {
+    var cx = 0, cy = 0, i;
+    poly.forEach(function (p) { cx += p[0]; cy += p[1]; });
+    cx /= poly.length;
+    cy /= poly.length;
+    if (pointInPolygon(cx, cy, poly)) {
+      return [round4(cx), round4(cy)];
+    }
+    var xs = poly.map(function (p) { return p[0]; }), ys = poly.map(function (p) { return p[1]; });
+    var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs);
+    var y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
+    var best = null, bestDist = Infinity, j, x, y, dist;
+    for (i = 1; i < 20; i += 1) {
+      for (j = 1; j < 20; j += 1) {
+        x = x0 + (x1 - x0) * i / 20;
+        y = y0 + (y1 - y0) * j / 20;
+        dist = Math.hypot(x - cx, y - cy);
+        if (dist < bestDist && pointInPolygon(x, y, poly)) {
+          best = [round4(x), round4(y)];
+          bestDist = dist;
+        }
+      }
+    }
+    return best || [round4(poly[0][0]), round4(poly[0][1])];
+  }
+
+  function outlinedRooms() {
+    return rooms.filter(function (r) { return polygonOf(r.id) !== null; });
+  }
+
+  function roomName(placeId) {
+    var r = roomById[placeId];
+    return r ? label(r.name) : "the room";
+  }
+
+  function trayEntry(id) {
+    return trayEl ? trayEl.querySelector('[data-tray-device="' + id + '"]') : null;
+  }
+
+  function showCarryPosition() {
+    var el = document.getElementById("fp-carry-pos");
+    if (el && carry) {
+      el.textContent = Math.round(carry.x * 100) + "% across, " + Math.round(carry.y * 100) + "% down";
+    }
+  }
+
+  function startCarry(d) {
+    if (!svg || !plan || !view || mode !== "place") {
+      return;
+    }
+    var outlined = outlinedRooms();
+    if (!outlined.length) {
+      setStatus("Draw a room first: a device is placed inside a room.", true);
+      return;
+    }
+    var room = d.place_id !== null && polygonOf(d.place_id) ? roomById[d.place_id] : outlined[0];
+    var at = anchorIn(polygonOf(room.id));
+    carry = { id: d.id, roomId: room.id, x: at[0], y: at[1] };
+    select(null);
+    clear(carryRoomEl);
+    outlined.forEach(function (r) {
+      var o = document.createElement("option");
+      o.value = String(r.id);
+      o.textContent = label(r.name);
+      carryRoomEl.appendChild(o);
+    });
+    carryRoomEl.value = String(room.id);
+    document.getElementById("fp-carry-name").textContent = "Placing " + label(d.name);
+    carryEl.hidden = false;
+    showCarryPosition();
+    drawTrays();
+    drawPlan();
+    var li = trayEntry(d.id);
+    if (li) {
+      li.focus();
+    }
+    fitRoom(room.id);
+    setStatus(
+      "Picked up " + label(d.name) + " in " + label(room.name) + ". Arrow keys move it, " +
+      "Page Up and Page Down change room, Enter drops it, Escape cancels."
+    );
+  }
+
+  function moveCarry(dx, dy) {
+    var x = round4(clamp01(carry.x + dx)), y = round4(clamp01(carry.y + dy));
+    var poly = polygonOf(carry.roomId);
+    if (poly && pointInPolygon(x, y, poly)) {
+      carry.x = x;
+      carry.y = y;
+      showCarryPosition();
+      drawPlan();
+    } else {
+      setStatus("That would leave " + roomName(carry.roomId) + ".", true);
+    }
+  }
+
+  function setCarryRoom(placeId) {
+    var poly = polygonOf(placeId);
+    if (!carry || !poly) {
+      return;
+    }
+    var at = anchorIn(poly);
+    carry.roomId = placeId;
+    carry.x = at[0];
+    carry.y = at[1];
+    carryRoomEl.value = String(placeId);
+    showCarryPosition();
+    drawPlan();
+    fitRoom(placeId);
+    setStatus("In " + roomName(placeId) + ". Arrow keys move the device, Enter drops it.");
+  }
+
+  function cycleCarryRoom(step) {
+    var ids = outlinedRooms().map(function (r) { return r.id; });
+    var i = ids.indexOf(carry.roomId);
+    setCarryRoom(ids[(i + step + ids.length) % ids.length]);
+  }
+
+  function endCarry() {
+    carry = null;
+    if (carryEl) {
+      carryEl.hidden = true;
+    }
+  }
+
+  function cancelCarry(restoreFocus) {
+    if (!carry) {
+      return;
+    }
+    var d = devices[carry.id];
+    endCarry();
+    drawTrays();
+    drawPlan();
+    setStatus("Cancelled: " + label(d && d.name) + " was not placed.");
+    var li = d && restoreFocus ? trayEntry(d.id) : null;
+    if (li) {
+      li.focus();
+    }
+  }
+
+  function dropCarry() {
+    var d = carry ? devices[carry.id] : null;
+    var poly = carry ? polygonOf(carry.roomId) : null;
+    if (!d || !poly || !pointInPolygon(carry.x, carry.y, poly)) {
+      cancelCarry(true);
+      return;
+    }
+    var roomId = carry.roomId, x = carry.x, y = carry.y;
+    endCarry();
+    setPoint(d, roomId, x, y);
+    selected = d.id;
+    render();
+    var n = unsaved();
+    setStatus("Placed " + label(d.name) + " in " + roomName(roomId) + ". " + n + " unsaved change" + (n === 1 ? "" : "s") + ".");
+    var c = marker(d.id);
+    if (c) {
+      c.focus();
+    }
+  }
+
+  // Keys while a device is picked up. Returns true when the key was used.
+  function carryKey(evt) {
+    if (evt.key === "Escape") {
+      cancelCarry(true);
+    } else if (evt.key === "Enter") {
+      dropCarry();
+    } else if (evt.key === "PageUp" || evt.key === "PageDown") {
+      cycleCarryRoom(evt.key === "PageDown" ? 1 : -1);
+    } else if (KEYS[evt.key]) {
+      var step = evt.shiftKey ? BIG_NUDGE : NUDGE;
+      moveCarry(KEYS[evt.key][0] * step, KEYS[evt.key][1] * step);
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  function onTrayKey(evt) {
+    var li = evt.target.closest ? evt.target.closest("[data-tray-device]") : null;
+    if (!li || evt.target !== li || evt.altKey || evt.ctrlKey || evt.metaKey) {
+      return;
+    }
+    var d = devices[li.getAttribute("data-tray-device")];
+    if (!d) {
+      return;
+    }
+    if (carry && carry.id === d.id) {
+      if (carryKey(evt)) {
+        evt.preventDefault();
+      }
+      return;
+    }
+    if (evt.key === "Enter" || evt.key === " ") {
+      evt.preventDefault();
+      if (carry) {
+        cancelCarry(false);
+      }
+      startCarry(devices[li.getAttribute("data-tray-device")]);
+    }
+  }
+
+  // The "Placing ..." card: Escape and Enter work from anywhere in it; a button keeps
+  // its own Enter, and the room list keeps its own arrow keys.
+  function onCarryCardKey(evt) {
+    if (!carry || evt.altKey || evt.ctrlKey || evt.metaKey) {
+      return;
+    }
+    var tag = evt.target.tagName;
+    if (tag === "BUTTON" && evt.key !== "Escape") {
+      return;
+    }
+    if (tag === "SELECT" && (KEYS[evt.key] || evt.key === "PageUp" || evt.key === "PageDown")) {
+      return;
+    }
+    if (carryKey(evt)) {
+      evt.preventDefault();
+    }
+  }
+
   // -------------------------------------------------------------- layout
 
   // mode: "place", "layout" (draw a room), "scale" (set the plan's scale) or "draw"
   // (walls and doors, floorplan-draw.js).
   function setMode(next) {
     mode = next;
+    endCarry();
     // The drawing modes share the "layout" look: crosshair, devices dimmed and inert.
     app.classList.toggle("layout", mode !== "place");
     app.classList.toggle("drawing", mode === "draw");
@@ -1288,7 +1547,14 @@
         }
       });
     }
+    if (carryEl) {
+      carryEl.addEventListener("keydown", onCarryCardKey);
+      carryRoomEl.addEventListener("change", function () { setCarryRoom(Number(carryRoomEl.value)); });
+      document.getElementById("fp-carry-drop").addEventListener("click", dropCarry);
+      document.getElementById("fp-carry-cancel").addEventListener("click", function () { cancelCarry(true); });
+    }
     if (trayEl) {
+      trayEl.addEventListener("keydown", onTrayKey);
       trayEl.addEventListener("pointerdown", function (evt) {
         if (evt.button !== 0 || evt.target.closest("label, input")) {
           return;

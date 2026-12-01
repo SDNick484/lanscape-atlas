@@ -15,6 +15,9 @@ concurrency:
 permissions:
   contents: read
 
+# Every job that installs the package passes -c constraints.txt, so CI tests the versions
+# production installs (deploy/setup-alpine.sh uses the same file). scripts/smoke-wheel.sh
+# applies it too. constraints.yml regenerates the file on a schedule and opens a PR.
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -29,12 +32,14 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
       # Installed explicitly (not relied on from the runner image) so the installer's
       # shellcheck test runs; with CI set, that test fails rather than skips without it.
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
-      - run: pip install -e .[dev]
+      - run: pip install -c constraints.txt -e .[dev]
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy src
@@ -52,8 +57,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: pip install -e .[dev,browser]
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
+      - run: pip install -c constraints.txt -e .[dev,browser]
       - run: playwright install --with-deps chromium
       # Makes a missing Playwright or Chromium a failure instead of a skip.
       - run: pytest tests/browser
@@ -72,8 +79,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: pip install hatchling
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
+      - run: pip install -c constraints.txt hatchling
       - run: pip wheel . --no-deps --no-build-isolation -w dist
       - name: Smoke-test the wheel (migrate, GET a page and a static file)
         run: scripts/smoke-wheel.sh dist/*.whl
@@ -89,9 +98,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: pyproject.toml
-      - run: pip install . pip-audit
-      - run: pip-audit --skip-editable
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
+      - run: pip install pip-audit
+      # The pinned set (constraints.txt) is what the tests and production install, so that is
+      # what is audited. --no-deps: every dependency, direct or not, has its own pin there.
+      # A new advisory fails this job until the scheduled constraints.yml run (or a manual
+      # run of it) moves the pin.
+      - run: pip-audit --requirement constraints.txt --no-deps --disable-pip
 
   # Production runs on Alpine (musl, apk's python3) under OpenRC. This job runs the
   # same suite there. Keep the image and the Python guard in step with the server.
@@ -121,7 +136,7 @@ jobs:
       - name: Create virtualenv and install
         run: |
           python3 -m venv /opt/venv
-          /opt/venv/bin/pip install --disable-pip-version-check -e .[dev]
+          /opt/venv/bin/pip install --disable-pip-version-check -c constraints.txt -e .[dev]
           echo /opt/venv/bin >> "$GITHUB_PATH"
       - run: ruff check .
       - run: ruff format --check .

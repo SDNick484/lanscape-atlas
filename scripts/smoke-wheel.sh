@@ -13,8 +13,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# Dependencies at the versions CI tested, as the installer does (SMOKE_CONSTRAINTS names
+# another file; the repository's constraints.txt is the default).
+constraints=${SMOKE_CONSTRAINTS:-$(dirname "$0")/../constraints.txt}
+[ -f "$constraints" ] || { echo "smoke: $constraints not found" >&2; exit 1; }
+
 python3 -m venv "$work/venv"
-"$work/venv/bin/pip" install --disable-pip-version-check --quiet "$wheel"
+"$work/venv/bin/pip" install --disable-pip-version-check --quiet -c "$constraints" "$wheel"
 
 export LANSCAPE_DATA_DIR="$work/data"
 port=${SMOKE_PORT:-18720}

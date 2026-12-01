@@ -323,3 +323,106 @@ def test_howto_defaults_open_when_storage_throws(page: Any, world: World) -> Non
     page.click("#topo-howto summary")
     page.wait_for_function("!document.getElementById('topo-howto').open")
     assert errors == []
+
+
+def _search_for(page: Any, device_id: int) -> int:
+    """Type the device's name into the search box and wait for its option; returns how many
+    ArrowDown presses highlight it."""
+    name = page.evaluate(f"window.atlasCy.getElementById('d{device_id}').data('name')")
+    page.keyboard.press("Control+A")
+    page.keyboard.press("Backspace")
+    page.keyboard.type(name)
+    page.wait_for_selector(f"#topo-search-list [data-device-id='{device_id}']")
+    ids = page.eval_on_selector_all(
+        "#topo-search-list [role=option]", "els => els.map(e => Number(e.dataset.deviceId))"
+    )
+    return int(ids.index(device_id)) + 1
+
+
+def _selected_ids(page: Any) -> list[int]:
+    return sorted(page.evaluate("window.atlasCy.nodes(':selected').map(n => n.data('deviceId'))"))
+
+
+def test_no_matches_row_is_not_an_option(page: Any, world: World) -> None:
+    _open(page, world.base)
+    page.focus("#topo-search")
+    page.keyboard.type("zz-no-such-device")
+    page.wait_for_function(
+        "document.getElementById('topo-search-list').textContent.includes('No matches')"
+    )
+    assert page.locator("#topo-search-list [role=option]").count() == 0
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowUp")
+    assert page.get_attribute("#topo-search", "aria-activedescendant") is None
+    # Enter on an empty result list picks nothing and changes nothing.
+    page.keyboard.press("Enter")
+    assert _selected_ids(page) == []
+
+
+def test_keyboard_only_connect(page: Any, world: World) -> None:
+    _open(page, world.base)
+    a, b = world.in_a, world.in_b
+    page.focus("#topo-search")
+    for _ in range(_search_for(page, a)):
+        page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    assert _selected_ids(page) == [a]
+    assert page.is_disabled("#topo-connect")
+    # A second plain Enter pick replaces the selection...
+    # ...so the second device is added with Shift+Enter.
+    for _ in range(_search_for(page, b)):
+        page.keyboard.press("ArrowDown")
+    page.keyboard.press("Shift+Enter")
+    assert _selected_ids(page) == sorted([a, b])
+    assert "2 devices selected" in page.inner_text("#topo-status")
+    page.wait_for_function("!document.getElementById('topo-connect').disabled")
+    # The next Tab stop is Connect (Add to selection is disabled: both are selected).
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.id") == "topo-connect"
+    page.keyboard.press("Enter")
+    edges = (
+        f"window.atlasCy.getElementById('d{a}').edgesWith(window.atlasCy.getElementById('d{b}'))"
+    )
+    page.wait_for_function(f"{edges}.filter('[?manual]').length === 1")
+
+
+def test_plain_enter_still_replaces_the_selection(page: Any, world: World) -> None:
+    _open(page, world.base)
+    page.evaluate(f"window.atlasCy.getElementById('d{world.in_a}').select()")
+    page.focus("#topo-search")
+    for _ in range(_search_for(page, world.in_b)):
+        page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    assert _selected_ids(page) == [world.in_b]
+
+
+def test_add_to_selection_button(page: Any, world: World) -> None:
+    _open(page, world.base)
+    a, b = world.in_a, world.in_b
+    assert page.is_disabled("#topo-add-selection")
+    page.focus("#topo-search")
+    for _ in range(_search_for(page, a)):
+        page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    # Results for the second device are showing but nothing is picked yet.
+    presses = _search_for(page, b)
+    for _ in range(presses):
+        page.keyboard.press("ArrowDown")
+    page.wait_for_function("!document.getElementById('topo-add-selection').disabled")
+    # Tab away (this closes the list); the button still knows which device is highlighted.
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.id") == "topo-add-selection"
+    page.keyboard.press("Enter")
+    assert _selected_ids(page) == sorted([a, b])
+    assert page.evaluate("document.activeElement.id") == "topo-connect"
+    assert page.is_disabled("#topo-add-selection")
+
+
+def test_shift_click_on_a_result_adds_it(page: Any, world: World) -> None:
+    _open(page, world.base)
+    page.evaluate(f"window.atlasCy.getElementById('d{world.in_a}').select()")
+    name = page.evaluate(f"window.atlasCy.getElementById('d{world.in_b}').data('name')")
+    page.fill("#topo-search", name)
+    page.wait_for_selector(f"#topo-search-list [data-device-id='{world.in_b}']")
+    page.locator(f"#topo-search-list [data-device-id='{world.in_b}']").click(modifiers=["Shift"])
+    assert _selected_ids(page) == sorted([world.in_a, world.in_b])

@@ -1551,7 +1551,13 @@ def test_script_traps_the_signals_that_would_skip_the_exit_trap() -> None:
 # The fakes log to the rc-service log, so one file gives the order of everything.
 
 
-def fake_python_and_pip(tmp_path: Path, env: dict[str, str], wheel_fails: bool = False) -> None:
+def fake_python_and_pip(
+    tmp_path: Path, env: dict[str, str], wheel_fails: bool = False, constraints: bool = True
+) -> None:
+    src = tmp_path / "no-src"  # the checkout the run installs from
+    src.mkdir(exist_ok=True)
+    if constraints:
+        (src / "constraints.txt").write_text("example-dep==1.0\n")
     pip = tmp_path / "fake-pip"
     pip.write_text(
         "#!/bin/sh\n"
@@ -1620,9 +1626,12 @@ def test_wheels_are_built_before_the_stop_and_installed_without_network(tmp_path
     assert kinds == ["pip wheel", f"{RC} status", f"{RC} stop", "pip install", "pip install"]
     wheel = next(c for c in log if c.startswith("pip wheel"))
     assert wheel.endswith(f" {tmp_path / 'no-src'}") and "--upgrade" not in wheel
+    pins = f"-c {tmp_path / 'no-src' / 'constraints.txt'} "
+    assert pins in wheel  # the tested versions are what gets built
     installs = [c for c in log if c.startswith("pip install")]
     for command in installs:
         assert "--no-index" in command and "--upgrade" not in command
+        assert pins in command  # an upgrade moves dependencies to the tested set
         assert re.search(r"/\.build\.\w+/wheels/lanscape_atlas-0\.1\.0-py3-none-any\.whl$", command)
     assert re.search(r"--find-links \S+/\.build\.\w+/wheels ", installs[0])
     assert "--force-reinstall --no-deps" in installs[1]
@@ -1646,6 +1655,27 @@ def test_pip_wheel_failure_leaves_the_service_running_and_the_venv_alone(tmp_pat
     assert is_running(tmp_path)
     assert list((tmp_path / "opt").iterdir()) == []  # no venv, and the build dir is removed
     assert FAILED not in proc.stderr
+
+
+def test_missing_constraints_file_stops_the_run_before_any_pip_or_stop(tmp_path: Path) -> None:
+    env = stateful_rc_service(tmp_path)
+    fake_python_and_pip(tmp_path, env, constraints=False)
+    proc = run_install(tmp_path, env)
+    assert proc.returncode == 1
+    assert "constraints.txt is missing" in proc.stderr
+    log = rc_calls(tmp_path)
+    assert not [c for c in log if c.startswith((RC, "pip", "venv"))]
+    assert is_running(tmp_path)
+
+
+def test_installer_pins_every_pip_command_to_the_constraints_file() -> None:
+    wheels = function_body("build_wheels")
+    assert '-c "$SRC/constraints.txt"' in wheels
+    install = function_body("install_app")
+    commands = install.split('"$VENV/bin/pip" install')[1:]
+    assert len(commands) == 2
+    for command in commands:
+        assert '-c "$SRC/constraints.txt"' in command
 
 
 def test_readme_documents_the_upgrade_order_and_the_restart_after_a_failure() -> None:

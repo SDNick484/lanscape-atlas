@@ -12,11 +12,17 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     "fastapi",
-    "uvicorn[standard]",
+    # Plain uvicorn: the [standard] extras (uvloop, httptools, watchfiles, websockets) are
+    # compiled and unused here (h11 and asyncio serve plain HTTP, no WebSockets), and each
+    # is one more wheel that might not exist for musl.
+    "uvicorn",
     "jinja2",
     "python-multipart",
     "apscheduler>=3.10,<4",
-    "asusrouter>=1.21.3",
+    # collectors/asusrouter.py imports asusrouter.modules.*, which are not a public API:
+    # a new minor release is taken on purpose (raise the bound, run the tests), not by a
+    # regenerated constraints.txt.
+    "asusrouter>=1.21.3,<1.22",
     "zeroconf>=0.151.5",
     "mcp>=2.3.0,<3",
     "aiohttp",
