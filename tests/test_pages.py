@@ -710,3 +710,204 @@ def test_status_has_no_run_block_before_any_ingest(
         db.execute("INSERT INTO collector_status(name, consecutive_failures) VALUES ('arp', 0)")
     r = client.get("/status")
     assert r.status_code == 200 and 'id="collector-runs"' not in r.text
+
+
+# ----------------------------------------------------------------- paging
+
+
+def _row_ids(html: str) -> list[int]:
+    return [int(i) for i in re.findall(r'id="device-(\d+)"', html)]
+
+
+def _add_placeholders(service: Service, n: int) -> None:
+    for i in range(n):
+        service.create_placeholder_device("user", f"Extra {i:03d}", "other")
+
+
+def test_devices_page_pages_through_every_row(
+    client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lanscape_atlas.web import pages
+
+    monkeypatch.setattr(pages, "DEVICE_PAGE_SIZE", 10)
+    with service.lock:
+        total = q.count_devices(service.conn)
+    assert total > 25
+    first = client.get("/")
+    assert f'<span class="muted count">{total}</span>' in first.text
+    assert f"Showing 1 to 10 of {total} devices" in first.text
+    assert "Page 1 of" in first.text and 'rel="prev"' not in first.text
+    assert 'rel="next" href="?page=2"' in first.text
+
+    seen: list[int] = []
+    page = 1
+    while True:
+        html = client.get("/", params={"page": page}).text
+        seen += _row_ids(html)
+        if 'rel="next"' not in html:
+            break
+        page += 1
+    assert len(seen) == total == len(set(seen))
+    # The last page says how many it holds and links back, not forward.
+    assert f"to {total} of {total} devices" in html and 'rel="prev"' in html
+    # A page past the end shows the last page; garbage is a 422, not a 500.
+    assert client.get("/", params={"page": 9999}).text.count('class="device-row') == len(
+        _row_ids(html)
+    )
+    assert client.get("/", params={"page": 0}).status_code == 422
+    assert client.get("/", params={"page": "x"}).status_code == 422
+
+
+def test_devices_paging_keeps_filter_and_sort(
+    client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lanscape_atlas.web import pages
+
+    monkeypatch.setattr(pages, "DEVICE_PAGE_SIZE", 10)
+    _add_placeholders(service, 25)
+    with service.lock:
+        extras = q.count_devices(service.conn, q="Extra")
+    assert extras == 25
+    html = client.get("/", params={"q": "Extra", "sort": "name", "dir": "desc"}).text
+    assert 'count">25<' in html and "Showing 1 to 10 of 25 devices" in html
+    nxt = re.search(r'rel="next" href="([^"]+)"', html)
+    assert nxt
+    link = nxt.group(1).replace("&amp;", "&")
+    assert "q=Extra" in link and "sort=name" in link and "dir=desc" in link and "page=2" in link
+    # Sorted by name descending across pages, not within each page.
+    names: list[str] = []
+    for n in (1, 2, 3):
+        html = client.get("/", params={"q": "Extra", "sort": "name", "dir": "desc", "page": n}).text
+        names += re.findall(r'class="name"[^>]*>(Extra \d+)<', html)
+    assert names == [f"Extra {i:03d}" for i in range(24, -1, -1)]
+    # The sort links start over at page 1; the refresh keeps the page being shown.
+    p2 = client.get("/", params={"q": "Extra", "page": 2}).text
+    assert "page=" not in re.search(r'<th><a href="\?([^"]*sort=name[^"]*)"', p2).group(1)  # type: ignore[union-attr]
+    assert "partials/devices?q=Extra&amp;page=2" in p2
+    part = client.get("/partials/devices", params={"q": "Extra", "page": 3}).text
+    assert part.count('class="device-row') == 5
+
+
+def test_devices_page_small_list_has_no_pager(client: TestClient) -> None:
+    html = client.get("/").text
+    assert 'class="pager"' not in html
+    assert 'class="device-row' in html
+
+
+def test_devices_page_real_page_size_shows_true_total(client: TestClient, service: Service) -> None:
+    from lanscape_atlas.web import pages
+
+    with service.lock:
+        have = q.count_devices(service.conn)
+    _add_placeholders(service, pages.DEVICE_PAGE_SIZE + 5 - have)
+    html = client.get("/").text
+    n = pages.DEVICE_PAGE_SIZE + 5
+    assert f'count">{n}<' in html
+    assert len(_row_ids(html)) == pages.DEVICE_PAGE_SIZE
+    assert f"Showing 1 to {pages.DEVICE_PAGE_SIZE} of {n} devices" in html
+    assert len(_row_ids(client.get("/", params={"page": 2}).text)) == 5
+
+
+def _first_devices(service: Service, n: int) -> list[int]:
+    with service.lock:
+        return [d.id for d in q.list_devices(service.conn, limit=n)]
+
+
+def _edit_distinct_devices(service: Service, n: int) -> list[int]:
+    """One user batch per device, so any of them can be undone on its own."""
+    return [
+        service.update_device("user", dev, {"notes": f"note {i}"})
+        for i, dev in enumerate(_first_devices(service, n))
+    ]
+
+
+def _history_batches(html: str) -> list[int]:
+    return [int(i) for i in re.findall(r'id="batch-(\d+)"', html)]
+
+
+def test_history_pages_by_batch_and_never_splits_one(
+    client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lanscape_atlas.web import pages
+
+    monkeypatch.setattr(pages, "HISTORY_PAGE_SIZE", 3)
+    dev = _device(service, "pve-host")
+    batches = [service.update_device("user", dev.id, {"name": f"N{i}"}) for i in range(6)]
+    wide = service.update_device("claude", dev.id, {"notes": "n", "owner": "o", "type": "t"})
+    html1 = client.get("/history").text
+    with service.lock:
+        total, _ = q.history_batch_ids(service.conn, limit=1)
+    assert f'count">{total}<' in html1
+    assert f"Showing 1 to 3 of {total} batches" in html1
+    shown = _history_batches(html1)
+    assert shown[0] == wide and len(shown) == 3
+    # The 3-change batch is on the page whole, even though it is one batch of three rows.
+    section = html1.split(f'id="batch-{wide}"', 1)[1].split("</section>", 1)[0]
+    assert section.count("<li>") == 3
+
+    seen: list[int] = []
+    n = 1
+    while True:
+        html = client.get("/history", params={"page": n}).text
+        seen += _history_batches(html)
+        if 'rel="next"' not in html:
+            break
+        n += 1
+    assert seen == sorted(seen, reverse=True) and len(seen) == len(set(seen)) == total
+    assert set(batches) <= set(seen)
+    assert client.get("/history", params={"page": 999}).text.count('class="batch') == len(
+        _history_batches(html)
+    )
+    assert client.get("/history", params={"page": 0}).status_code == 422
+
+
+def test_history_paging_keeps_actor_and_undo_stays_on_the_page(
+    client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lanscape_atlas.web import pages
+
+    monkeypatch.setattr(pages, "HISTORY_PAGE_SIZE", 2)
+    batches = _edit_distinct_devices(service, 5)
+    service.update_device("claude", _first_devices(service, 1)[0], {"notes": "x"})
+    html = client.get("/history", params={"actor": "user"}).text
+    assert "Showing 1 to 2 of 5 batches" in html
+    assert 'href="/history?actor=user&amp;page=2"' in html
+    page2 = client.get("/history", params={"actor": "user", "page": 2}).text
+    assert _history_batches(page2) == [batches[2], batches[1]]
+    assert 'rel="prev" href="/history?actor=user&amp;page=1"' in page2
+    # Undo from page 2 comes back to page 2 with the actor filter.
+    form = page2.split(f'action="/history/{batches[2]}/undo"', 1)[1].split("</form>", 1)[0]
+    assert 'name="page" value="2"' in form and 'name="actor" value="user"' in form
+    r = _post(client, f"/history/{batches[2]}/undo", {"actor": "user", "page": "2"})
+    assert r.status_code == 303 and r.headers["location"].endswith("/history?actor=user&page=2")
+    # A refused undo (already undone) re-renders the page it came from.
+    bad = _post(client, f"/history/{batches[2]}/undo", {"actor": "user", "page": "3"})
+    assert bad.status_code == 422 and "Showing 5 to 6 of 6 batches" in bad.text
+
+
+def test_history_page_only_loads_undo_links_for_shown_batches(
+    client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lanscape_atlas.web import pages
+
+    monkeypatch.setattr(pages, "HISTORY_PAGE_SIZE", 2)
+    b = _edit_distinct_devices(service, 4)
+    undo = service.undo("user", b[0])
+    asked: list[Any] = []
+    real = q.undo_links
+
+    def spy(conn: Any, batch_ids: Any = None) -> Any:
+        asked.append(None if batch_ids is None else list(batch_ids))
+        return real(conn, batch_ids)
+
+    monkeypatch.setattr(q, "undo_links", spy)
+    html = client.get("/history").text
+    assert asked == [[undo, b[3]]]  # never the whole table
+    assert f"undoes #{b[0]}" in html
+    # The undone batch lives on page 3 and still says so.
+    assert (
+        "undone"
+        in client.get("/history", params={"page": 3})
+        .text.split(f'id="batch-{b[0]}"', 1)[1]
+        .split("</section>", 1)[0]
+    )

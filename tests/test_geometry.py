@@ -1,11 +1,17 @@
+import json
 import math
+from pathlib import Path
+from typing import Any
 
 import pytest
 
+from lanscape_atlas.errors import Invalid
 from lanscape_atlas.floorplan.geometry import (
     check_aspect,
     check_furniture_fits,
+    parse_furniture,
     parse_polygon,
+    parse_wall,
     plan_length_mm,
     point_in_polygon,
     polygon_area_mm2,
@@ -250,3 +256,81 @@ def test_check_furniture_fits() -> None:
         check_furniture_fits(out, width=100, height=50)
     with pytest.raises(ValueError, match="positive"):
         check_furniture_fits(inside, width=0, height=50)
+
+
+# ----------------------------------------------- vectors shared with the JavaScript copy
+
+# static/atlas-geometry.js must give the same answers: tests/browser/
+# test_geometry_vectors_browser.py runs the same file through the browser.
+VECTORS: dict[str, Any] = json.loads(
+    (Path(__file__).parent / "fixtures" / "geometry_vectors.json").read_text()
+)
+
+
+def _points(raw: Any) -> list[list[float]]:
+    """A vector's points: a list, or {"line": N} for N points on a line."""
+    if isinstance(raw, dict):
+        return [[i / 1000, 0.5] for i in range(raw["line"])]
+    return list(raw)
+
+
+def _accepted(parse: Any, geometry: Any) -> bool:
+    try:
+        parse(geometry)
+    except Invalid:
+        return False
+    return True
+
+
+def test_vectors_point_in_polygon() -> None:
+    for v in VECTORS["point_in_polygon"]:
+        polygon = [(x, y) for x, y in v["polygon"]]
+        assert point_in_polygon(*v["point"], polygon) is v["inside"], v
+
+
+def test_vectors_plan_length_mm() -> None:
+    for v in VECTORS["plan_length_mm"]:
+        got = plan_length_mm(
+            v["dx"], v["dy"], width=v["width"], height=v["height"], width_mm=v["width_mm"]
+        )
+        assert got == pytest.approx(v["mm"], rel=1e-9, abs=1e-9), v
+
+
+def test_vectors_rect_corners() -> None:
+    for v in VECTORS["rect_corners"]:
+        got = rect_corners(v["rect"], aspect=v["aspect"])
+        flat = [c for corner in got for c in corner]
+        assert flat == pytest.approx([c for corner in v["corners"] for c in corner], abs=1e-9), v
+
+
+def test_vectors_rect_fits() -> None:
+    for v in VECTORS["rect_fits"]:
+        ok = _accepted(
+            lambda geo, v=v: check_furniture_fits(geo, width=v["width"], height=v["height"]),
+            {"rect": v["rect"]},
+        )
+        assert ok is v["fits"], v
+
+
+def test_vectors_polygon_is_simple_and_area() -> None:
+    for v in VECTORS["polygon_is_simple"]:
+        assert polygon_is_simple([(x, y) for x, y in v["points"]]) is v["simple"], v
+    for a in VECTORS["polygon_area_mm2"]:
+        got = polygon_area_mm2(
+            [(x, y) for x, y in a["points"]],
+            width=a["width"],
+            height=a["height"],
+            width_mm=a["width_mm"],
+        )
+        if a["area_mm2"] is None:
+            assert got is None, a
+        else:
+            assert got == pytest.approx(a["area_mm2"], rel=1e-9), a
+
+
+def test_vectors_wall_and_outline_rules() -> None:
+    for v in VECTORS["wall"]:
+        geometry = {**v["geometry"], "points": _points(v["geometry"]["points"])}
+        assert _accepted(parse_wall, geometry) is v["valid"], v
+    for o in VECTORS["outline"]:
+        assert _accepted(parse_furniture, {"points": _points(o["points"])}) is o["valid"], o

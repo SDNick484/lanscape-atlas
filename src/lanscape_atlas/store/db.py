@@ -88,7 +88,10 @@ def migrate(conn: sqlite3.Connection) -> int:
     current = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if current > SCHEMA_VERSION:
         raise RuntimeError(
-            f"database schema version {current} is newer than supported {SCHEMA_VERSION}"
+            f"database schema version {current} is newer than supported {SCHEMA_VERSION}: this "
+            "code is older than the database it found. Run the newer version again, or go back "
+            "with a backup from before the upgrade (setup-alpine.sh --restore; README, "
+            '"Upgrade and rollback")'
         )
     # Migration 0008 fills observation.digest in SQL, which has no SHA-256 of its own.
     conn.create_function("atlas_payload_digest", 1, payload_digest, deterministic=True)

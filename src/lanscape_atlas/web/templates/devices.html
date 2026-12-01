@@ -1,7 +1,9 @@
 {% extends "base.html" %}
+{% from "_macros.html" import pager %}
 {% block title %}Devices{% endblock %}
 {% block content %}
-<h1>Devices <span class="muted count">{{ devices|length }}</span></h1>
+{% macro pager_href(n) %}?{{ f.query(page=(n if n > 1 else "")) }}{% endmacro %}
+<h1>Devices <span class="muted count">{{ listing.total }}</span></h1>
 <form class="filters" method="get" action="{{ root }}/">
   <input type="search" name="q" value="{{ f.raw.q }}" placeholder="Search name, IP, MAC, vendor" aria-label="Search">
   <label>Online
@@ -35,9 +37,11 @@
       {%- endfor %}
     </tr>
   </thead>
-  <tbody hx-get="{{ root }}/partials/devices?{{ f.query() }}" hx-trigger="every 30s" hx-swap="innerHTML">
+  <tbody hx-get="{{ root }}/partials/devices?{{ f.query(page=(listing.page if listing.page > 1 else "")) }}" hx-trigger="every 30s" hx-swap="innerHTML">
+    {% set devices = listing.devices %}{% set aps = listing.aps %}
     {% include "_device_rows.html" %}
   </tbody>
 </table>
 </div>
+{{ pager(listing.first, listing.last, listing.total, listing.page, listing.pages, pager_href, "devices") }}
 {% endblock %}

@@ -262,7 +262,14 @@ def test_topology_page_renders(client: TestClient) -> None:
     token = client.cookies.get("atlas_csrf")
     assert token and f'data-csrf="{token}"' in html
     assert "cdn" not in html.lower() and "unpkg" not in html
-    for path in ("/static/cytoscape.min.js", "/static/topology.js"):
+    shared = ("atlas-common", "atlas-http", "atlas-search")
+    at = [html.index(f'/static/{name}.js"') for name in shared]
+    assert at == sorted(at) and at[-1] < html.index("/static/topology.js")
+    for path in (
+        "/static/cytoscape.min.js",
+        "/static/topology.js",
+        *(f"/static/{n}.js" for n in shared),
+    ):
         assert client.get(path).status_code == 200
 
 
@@ -270,7 +277,7 @@ def test_topology_data_shape(client: TestClient) -> None:
     graph = _graph(client)
     assert set(graph) == {"nodes", "edges", "places"}
     assert graph == client.get("/api/v1/topology").json()
-    devices = client.get("/api/v1/devices", params={"limit": 1000}).json()
+    devices = client.get("/api/v1/devices", params={"limit": 1000}).json()["items"]
     assert {n["id"] for n in graph["nodes"]} == {d["id"] for d in devices}
     ids = {n["id"] for n in graph["nodes"]}
     for n in graph["nodes"]:

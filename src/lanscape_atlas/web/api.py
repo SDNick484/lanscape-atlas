@@ -78,10 +78,15 @@ def list_devices(
     q_: str | None = Query(None, alias="q"),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
+    """Devices ordered by id, in the list envelope ``{items, total, limit, offset, next_offset}``.
+
+    ``total`` counts every match; ``next_offset`` is the ``offset`` of the next page, or
+    ``null`` when ``items`` reaches the end.
+    """
     svc = _service(request)
     with svc.lock:
-        rows = q.list_devices(
+        return q.device_page(
             svc.conn,
             online=online,
             type=type,
@@ -93,7 +98,6 @@ def list_devices(
             offset=offset,
             window_min=svc.ip_match_window_min,
         )
-    return [asdict(r) for r in rows]
 
 
 @router.post("/devices/placeholder")
@@ -188,12 +192,19 @@ def list_services(
 
 @router.get("/changes")
 def list_changes(
-    request: Request, limit: int = Query(50, ge=1, le=1000), actor: str | None = None
-) -> list[dict[str, Any]]:
+    request: Request,
+    limit: int = Query(50, ge=1, le=1000),
+    actor: str | None = None,
+    before: QueryId = None,
+) -> dict[str, Any]:
+    """Change rows newest first, in the envelope ``{items, total, limit, next_before}``.
+
+    Pass the previous response's ``next_before`` as ``before`` for the next, older page;
+    ``null`` means there is none.
+    """
     svc = _service(request)
     with svc.lock:
-        rows = q.recent_changes(svc.conn, limit=limit, actor=actor)
-    return [asdict(r) for r in rows]
+        return q.change_page(svc.conn, limit=limit, actor=actor, before=before)
 
 
 @router.post("/changes/{batch_id}/undo")

@@ -1,7 +1,9 @@
 {% extends "base.html" %}
+{% from "_macros.html" import pager %}
 {% block title %}History{% endblock %}
 {% block content %}
-<h1>History</h1>
+{% macro pager_href(n) %}{{ root }}/history?{% if actor %}actor={{ actor|urlencode }}&amp;{% endif %}page={{ n }}{% endmacro %}
+<h1>History <span class="muted count">{{ total }}</span></h1>
 <form class="filters" method="get" action="{{ root }}/history">
   <label>Actor <input name="actor" value="{{ actor }}" placeholder="user, claude, collector:arp"></label>
   <button type="submit">Filter</button>
@@ -18,6 +20,7 @@
     <form class="push" method="post" action="{{ root }}/history/{{ b.id }}/undo">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       {% if actor %}<input type="hidden" name="actor" value="{{ actor }}">{% endif %}
+      {% if page > 1 %}<input type="hidden" name="page" value="{{ page }}">{% endif %}
       <button type="submit" class="secondary"{% if not b.can_undo %} disabled{% endif %}>Undo</button>
     </form>
   </header>
@@ -34,4 +37,5 @@
 {% else %}
 <p class="empty">No changes yet.</p>
 {% endfor %}
+{{ pager(first, last, total, page, pages, pager_href, "batches") }}
 {% endblock %}

@@ -73,9 +73,13 @@ TEXT_FIELDS = ("name", "type", "icon", "owner", "notes")
 CHOICE_FIELDS = ("trust", "scan_policy")
 TRUST_CHOICES = ("new", "known", "unwanted")
 SCAN_POLICY_CHOICES = ("normal", "never")
+# Dropdown sources (Inbox claim targets, Status scanner links) take at most this many devices.
 DEVICE_LIMIT = 1000
 _STRIP_HOURS = 24
-HISTORY_LIMIT = 500
+# One page of the Devices list (rows) and of History (batches, never split).
+DEVICE_PAGE_SIZE = 200
+HISTORY_PAGE_SIZE = 50
+MAX_PAGE = 1_000_000
 
 router = APIRouter(include_in_schema=False)
 
@@ -223,6 +227,7 @@ class DeviceFilters:
     q: str | None = None
     sort: str = "id"
     desc: bool = False
+    page: int = 1
     raw: dict[str, str] = field(default_factory=dict)
 
     def query(self, **overrides: str) -> str:
@@ -251,6 +256,7 @@ def device_filters(
     q_: Annotated[str | None, Query(alias="q")] = None,
     sort: Annotated[str | None, Query()] = None,
     dir: Annotated[str | None, Query()] = None,
+    page: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 1,
 ) -> DeviceFilters:
     """Same filters as ``GET /api/v1/devices``; empty values (from the GET form) mean none."""
     flag = (online or "").strip().lower()
@@ -276,6 +282,7 @@ def device_filters(
         q=raw["q"] or None,
         sort=sort_key,
         desc=dir == "desc",
+        page=page,
         raw=raw,
     )
 
@@ -283,40 +290,75 @@ def device_filters(
 Filters = Annotated[DeviceFilters, Depends(device_filters)]
 
 
-def _devices(
-    svc: Service, f: DeviceFilters
-) -> tuple[list[q.DeviceSummary], dict[str, tuple[int, str | None]]]:
-    """Filtered, sorted rows plus ``{AP MAC: (device id, name)}`` for the AP column."""
+@dataclass(frozen=True)
+class DeviceListing:
+    """One page of the filtered Devices list plus where it sits in the whole."""
+
+    devices: list[q.DeviceSummary]
+    aps: dict[str, tuple[int, str | None]]
+    total: int
+    page: int
+    pages: int
+
+    @property
+    def first(self) -> int:
+        return (self.page - 1) * DEVICE_PAGE_SIZE + 1 if self.devices else 0
+
+    @property
+    def last(self) -> int:
+        return (self.page - 1) * DEVICE_PAGE_SIZE + len(self.devices)
+
+
+def _devices(svc: Service, f: DeviceFilters) -> DeviceListing:
+    """One page of filtered, sorted rows plus ``{AP MAC: (device id, name)}`` for the AP column.
+
+    Sorting by id pages in SQL. Any other sort needs the whole filtered set to order it
+    before the page is cut, so that set is loaded and sliced.
+    """
+    filters: dict[str, Any] = {
+        "online": f.online,
+        "type": f.type,
+        "trust": f.trust,
+        "place": f.place,
+        "ap_node": f.ap_node,
+        "q": f.q,
+        "window_min": svc.ip_match_window_min,
+    }
     with svc.lock:
-        rows = q.list_devices(
-            svc.conn,
-            online=f.online,
-            type=f.type,
-            trust=f.trust,
-            place=f.place,
-            ap_node=f.ap_node,
-            q=f.q,
-            limit=DEVICE_LIMIT,
-            window_min=svc.ip_match_window_min,
-        )
+        total = q.count_devices(svc.conn, **filters)
+        pages = max(1, -(-total // DEVICE_PAGE_SIZE))
+        page = min(f.page, pages)  # a stale link past the end shows the last page
+        start = (page - 1) * DEVICE_PAGE_SIZE
+        if f.sort == "id":
+            rows = q.list_devices(
+                svc.conn, limit=DEVICE_PAGE_SIZE, offset=start, descending=f.desc, **filters
+            )
+        else:
+            everything = q.list_devices(svc.conn, limit=None, **filters)
+            ordered = sorted(everything, key=SORT_KEYS[f.sort], reverse=f.desc)
+            rows = ordered[start : start + DEVICE_PAGE_SIZE]
         aps = q.ap_device_names(svc.conn, (d.ap_node for d in rows))
-    return sorted(rows, key=SORT_KEYS[f.sort], reverse=f.desc), aps
+    return DeviceListing(rows, aps, total, page, pages)
 
 
 @router.get("/", response_class=HTMLResponse)
 def devices_page(request: Request, filters: Filters) -> HTMLResponse:
-    devices, aps = _devices(_service(request), filters)
+    listing = _devices(_service(request), filters)
     return render(
         request,
         "devices.html",
-        {"nav": "devices", "devices": devices, "aps": aps, "f": filters, "sort_keys": SORT_KEYS},
+        {"nav": "devices", "listing": listing, "f": filters, "sort_keys": SORT_KEYS},
     )
 
 
 @router.get("/partials/devices", response_class=HTMLResponse)
 def devices_partial(request: Request, filters: Filters) -> HTMLResponse:
-    devices, aps = _devices(_service(request), filters)
-    return render(request, "_device_rows.html", {"devices": devices, "aps": aps, "f": filters})
+    listing = _devices(_service(request), filters)
+    return render(
+        request,
+        "_device_rows.html",
+        {"devices": listing.devices, "aps": listing.aps, "f": filters},
+    )
 
 
 # -------------------------------------------------------------- device page
@@ -612,11 +654,27 @@ def _history_page(
     actor: str | None = None,
     flash: tuple[str, str] | None = None,
     status_code: int = 200,
+    page: int = 1,
 ) -> HTMLResponse:
     svc = _service(request)
     with svc.lock:
-        changes = q.recent_changes(svc.conn, limit=HISTORY_LIMIT, actor=actor or None)
-        links = q.undo_links(svc.conn)
+        total, ids = q.history_batch_ids(
+            svc.conn,
+            limit=HISTORY_PAGE_SIZE,
+            offset=(page - 1) * HISTORY_PAGE_SIZE,
+            actor=actor or None,
+        )
+        pages = max(1, -(-total // HISTORY_PAGE_SIZE))
+        if page > pages:  # a stale link past the end shows the last page
+            page = pages
+            total, ids = q.history_batch_ids(
+                svc.conn,
+                limit=HISTORY_PAGE_SIZE,
+                offset=(page - 1) * HISTORY_PAGE_SIZE,
+                actor=actor or None,
+            )
+        changes = q.changes_in_batches(svc.conn, ids)
+        links = q.undo_links(svc.conn, ids)
     grouped: dict[int, list[q.ChangeView]] = {}
     for ch in changes:
         grouped.setdefault(ch.batch_id, []).append(ch)
@@ -640,20 +698,44 @@ def _history_page(
     return render(
         request,
         "history.html",
-        {"nav": "history", "batches": batches, "actor": actor or "", "flash": flash},
+        {
+            "nav": "history",
+            "batches": batches,
+            "actor": actor or "",
+            "flash": flash,
+            "total": total,
+            "page": page,
+            "pages": pages,
+            "page_size": HISTORY_PAGE_SIZE,
+            "first": (page - 1) * HISTORY_PAGE_SIZE + 1 if batches else 0,
+            "last": (page - 1) * HISTORY_PAGE_SIZE + len(batches),
+        },
         status_code,
     )
 
 
+def _page_number(raw: str | None) -> int:
+    """A page number from a form or query value; anything unusable is page 1."""
+    try:
+        return min(max(1, int(raw or "1")), MAX_PAGE)
+    except ValueError:
+        return 1
+
+
 @router.get("/history", response_class=HTMLResponse)
-def history_page(request: Request, actor: str | None = None) -> HTMLResponse:
-    return _history_page(request, actor)
+def history_page(
+    request: Request,
+    actor: str | None = None,
+    page: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 1,
+) -> HTMLResponse:
+    return _history_page(request, actor, page=page)
 
 
 @router.post("/history/{batch_id}/undo", response_model=None)
 def history_undo(request: Request, batch_id: PathId, form: Form) -> Response:
-    # Keep the page's actor filter (hidden form field, else the query string).
+    # Keep the page's actor filter and page number (hidden form fields, else the query string).
     actor = _clean(_text(form, "actor")) or _clean(request.query_params.get("actor"))
+    page = _page_number(_text(form, "page") or request.query_params.get("page"))
     try:
         _service(request).undo(ACTOR, batch_id)
     except UndoConflict as e:
@@ -663,11 +745,12 @@ def history_undo(request: Request, batch_id: PathId, form: Form) -> Response:
             msg += " Undo those first."
         else:
             msg = f"#{batch_id}: {e}"
-        return _history_page(request, actor, flash=("error", msg), status_code=409)
+        return _history_page(request, actor, flash=("error", msg), status_code=409, page=page)
     except Invalid as e:
         flash = ("error", f"#{batch_id}: {_message(e)}")
-        return _history_page(request, actor, flash=flash, status_code=422)
-    suffix = "?" + urlencode({"actor": actor}) if actor else ""
+        return _history_page(request, actor, flash=flash, status_code=422, page=page)
+    params = {k: v for k, v in (("actor", actor), ("page", str(page) if page > 1 else "")) if v}
+    suffix = "?" + urlencode(params) if params else ""
     return _redirect(request, "/history" + suffix)
 
 
