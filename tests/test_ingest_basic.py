@@ -11,7 +11,7 @@ import pytest
 from conftest import T0, dump_state
 from lanscape_atlas.events import EVENT_FIRST_SEEN
 from lanscape_atlas.ingest import IngestResult
-from lanscape_atlas.observation import Observation
+from lanscape_atlas.observation import Observation, payload_digest
 
 MAC = "00:00:5e:00:53:01"
 MAC2 = "00:00:5e:00:53:02"
@@ -164,6 +164,28 @@ def test_observation_persisted_with_payload(ing, db):
         "select source, seen_at, payload, interface_id, attached from observation"
     ).fetchone()
     assert tuple(row) == ("arp", "2026-01-01T00:00:00Z", o.to_json(), 1, 1)
+
+
+def test_observation_stores_digest_of_payload(ing, db):
+    o = obs(mac=MAC, ipv4=IP)
+    ing.ingest([o])
+    row = db.execute("select payload, digest from observation").fetchone()
+    assert row["digest"] == payload_digest(o.to_json())
+    assert len(row["digest"]) == 16
+
+
+def test_same_time_different_payload_both_stored(ing, db):
+    ing.ingest([obs(mac=MAC, ipv4=IP), obs(mac=MAC, ipv4="192.0.2.11")])
+    assert db.execute("select count(*) from observation").fetchone()[0] == 2
+
+
+def test_replay_from_a_new_ingestor_stores_nothing(ing, db):
+    batch = [obs(mac=MAC, ipv4=IP), obs(source="mdns", mac=MAC, hostname="tv")]
+    ing.ingest(batch)
+    rows = [tuple(r) for r in db.execute("select * from observation order by id")]
+    assert len(rows) == 2
+    ing.ingest(list(reversed(batch)))
+    assert [tuple(r) for r in db.execute("select * from observation order by id")] == rows
 
 
 def test_naive_seen_at_dropped(ing, db):
