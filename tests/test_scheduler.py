@@ -925,3 +925,104 @@ async def test_record_status_ok_and_error_redacted(runner, db, clock) -> None:
     runner.record_status("bluetooth", None)
     st = status(db, "bluetooth")
     assert st["consecutive_failures"] == 0 and st["last_ok"] == iso(clock())
+
+
+# ------------------------------------------------------------------ expiry rules
+
+
+def _record_expiry(svc, monkeypatch) -> list[tuple[str, int]]:
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(svc, "prune_observations", lambda d: 0)
+    monkeypatch.setattr(svc, "prune_ble", lambda d: 0)
+    monkeypatch.setattr(
+        svc, "expire_uncurated_devices", lambda d: calls.append(("devices", d)) or 0
+    )
+    monkeypatch.setattr(svc, "prune_closed_leases", lambda d: calls.append(("leases", d)) or 0)
+    monkeypatch.setattr(svc, "prune_services", lambda d: calls.append(("services", d)) or 0)
+    return calls
+
+
+async def test_prune_job_runs_each_expiry_rule_with_its_setting(
+    tmp_path, runner, svc, monkeypatch
+) -> None:
+    calls = _record_expiry(svc, monkeypatch)
+    s = Settings(
+        data_dir=tmp_path,
+        uncurated_device_retention_days=11,
+        closed_lease_retention_days=12,
+        service_retention_days=13,
+    )
+    sched = await start_scheduler(s, runner, [], svc)
+    sched.pause()
+    try:
+        j = sched.get_job("prune")
+        await j.func(*j.args)
+        assert calls == [("devices", 11), ("leases", 12), ("services", 13)]
+    finally:
+        await stop_scheduler(sched, [])
+
+
+async def test_prune_job_expiry_defaults_are_30_days(tmp_path, runner, svc, monkeypatch) -> None:
+    calls = _record_expiry(svc, monkeypatch)
+    sched = await start_scheduler(Settings(data_dir=tmp_path), runner, [], svc)
+    sched.pause()
+    try:
+        j = sched.get_job("prune")
+        await j.func(*j.args)
+        assert calls == [("devices", 30), ("leases", 30), ("services", 30)]
+    finally:
+        await stop_scheduler(sched, [])
+
+
+async def test_prune_job_zero_switches_each_expiry_rule_off(runner, svc, monkeypatch) -> None:
+    calls = _record_expiry(svc, monkeypatch)
+    await scheduler_mod._prune_job(svc, 3, 14, 0, 0, 0)
+    assert calls == []
+    await scheduler_mod._prune_job(svc, 3, 14, 5, 0, 0)
+    await scheduler_mod._prune_job(svc, 3, 14, 0, 6, 0)
+    await scheduler_mod._prune_job(svc, 3, 14, 0, 0, 7)
+    assert calls == [("devices", 5), ("leases", 6), ("services", 7)]
+
+
+@pytest.mark.parametrize(
+    "failing,message",
+    [
+        ("expire_uncurated_devices", "expiry of never-curated devices failed"),
+        ("prune_closed_leases", "closed IP lease prune failed"),
+        ("prune_services", "stale service prune failed"),
+    ],
+)
+async def test_prune_job_expiry_failure_does_not_block_the_others(
+    runner, svc, monkeypatch, caplog, failing, message
+) -> None:
+    calls = _record_expiry(svc, monkeypatch)
+
+    def boom(_d):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(svc, failing, boom)
+    await scheduler_mod._prune_job(svc, 3, 14, 30, 30, 30)  # must not raise
+    names = {"expire_uncurated_devices": "devices", "prune_closed_leases": "leases"}
+    skipped = names.get(failing, "services")
+    assert [name for name, _ in calls] == [
+        n for n in ("devices", "leases", "services") if n != skipped
+    ]
+    assert message in caplog.text
+
+
+async def test_prune_job_expires_for_real_on_a_database(
+    runner, svc, db, make_device, clock
+) -> None:
+    old = iso(clock() - timedelta(days=31))
+    stale = make_device(first_seen=old, last_seen=old)
+    kept = make_device(first_seen=old, last_seen=old, trust="known")
+    with db:
+        db.executemany(
+            "insert into service(device_id, port, proto, source, first_seen, last_seen)"
+            " values (?, 22, 'tcp', 'nmap_light', ?, ?)",
+            [(kept, old, old)],
+        )
+    await scheduler_mod._prune_job(svc, 3, 14, 30, 30, 30)
+    assert [r[0] for r in db.execute("select id from device")] == [kept]
+    assert stale not in [r[0] for r in db.execute("select id from device")]
+    assert db.execute("select count(*) from service").fetchone()[0] == 0

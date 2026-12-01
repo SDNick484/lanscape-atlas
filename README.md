@@ -57,6 +57,8 @@ returns the `batch_id`.
 - A device that is seen on the network again comes back as a **new** device in the Inbox,
   not as the one you forgot. Once that has happened Undo is refused (the interface now
   belongs to the new device); merge the new device with *claim* instead.
+- Devices nobody ever curated are forgotten automatically after a while; see
+  [Expiry of old inventory](#expiry-of-old-inventory).
 
 ## Topology
 
@@ -706,6 +708,9 @@ point.
 | `bind_port` | `8720` | Port `serve` listens on |
 | `scan_interface` | `eth0` | Interface `arp-scan` uses |
 | `observation_retention_days` | `3` | Days of raw observations kept, pruned nightly. Device history does not depend on them; about 40 MB a day per 100 devices |
+| `uncurated_device_retention_days` | `30` | Days after last seen that a never-curated device is forgotten, checked nightly; `0` never. See [Expiry of old inventory](#expiry-of-old-inventory) |
+| `closed_lease_retention_days` | `30` | Days a closed IP lease is kept after it was last seen; `0` never |
+| `service_retention_days` | `30` | Days after last seen that a service (port) row is dropped; `0` never |
 | `ip_match_window_min` | `10` | Window for correlating an IP-only sighting to a known device |
 | `api_token` | unset | Static bearer token required for `/api` and `/mcp` |
 | `allowed_hosts` | `[]` | Extra `Host` headers the app accepts (with or without `api_token`) |
@@ -738,7 +743,7 @@ one stops startup before any collector runs.
 
 Values are checked when the file loads and an out-of-range one stops startup with a
 message naming the key: `bind_port` 1 to 65535; `observation_retention_days` and
-`ip_match_window_min` at least 1; `interval_s` at least 1; `timeout_s` above 0.
+`ip_match_window_min` at least 1; the three retention keys above at least 0; `interval_s` at least 1; `timeout_s` above 0.
 
 A key that is not recognised (a typo, or one from an older release) does not stop
 startup. Atlas logs one warning per key naming the key and its table, e.g.
@@ -747,6 +752,30 @@ startup. Atlas logs one warning per key naming the key and its table, e.g.
 Secrets can come from the environment instead of the file:
 `LANSCAPE_ROUTER_PASSWORD`, `LANSCAPE_API_TOKEN`. `LANSCAPE_DATA_DIR` moves the data
 directory.
+
+### Expiry of old inventory
+
+The nightly prune (04:41 server time, with the observation and Bluetooth prunes) also
+ages out what nobody curated. Each rule has its own setting and `0` turns it off.
+
+- **Devices** (`uncurated_device_retention_days`): a device is forgotten when it is still
+  `new`, offline, normally scanned, has no owner, notes, room, floor-plan point or roaming
+  flag, no field set by you or Claude (a name a collector found does not count), and no
+  interface has been seen for that many days. Trusting, renaming, placing or otherwise
+  editing a device keeps it for good. A device with manual links, Bluetooth identities or
+  a linked Bluetooth scanner is skipped.
+- **Closed leases** (`closed_lease_retention_days`): rows for addresses a device no longer
+  has, deleted that many days after they were last seen. Open leases are never touched.
+- **Services** (`service_retention_days`): a port the scanner has not seen open for that
+  many days is dropped, so closed ports stop counting toward a device's service count. A
+  service that a claim moved or merged stays, so Undo of that claim keeps working.
+
+Only the device expiry is in History: one batch per night with actor `system`, covering
+every device forgotten that night, and **Undo** restores them all (see *Forgetting a
+device*). At most 100 devices are forgotten per night so a first run on a large backlog
+does not bury History; the rest go on the following nights. Leases and services are
+collector data like observations and are deleted without a History entry. The defaults
+are conservative: with the nightly scan a live service is seen again within a day.
 
 ### `allowed_hosts`
 

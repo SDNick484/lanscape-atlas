@@ -13,9 +13,10 @@ Transactions: the public user-facing writes (``update_device``, ``set_place``,
 transaction, hold ``self.lock`` for its duration, and publish ``change.applied``
 after commit. The Bluetooth collector writes (``record_ble_minutes``,
 ``upsert_scanners``) and the prunes
-(``prune_observations``, ``prune_ble``) also own one transaction each but are
-not change-logged and publish nothing. ``begin_batch`` and
-``record_collector_field`` do NOT open or commit a transaction: the caller
+(``prune_observations``, ``prune_ble``, ``prune_closed_leases``, ``prune_services``) also own
+one transaction each but are not change-logged and publish nothing. The nightly expiry of
+never-curated devices (``expire_uncurated_devices``) is logged: one ``system`` batch per run.
+``begin_batch`` and ``record_collector_field`` do NOT open or commit a transaction: the caller
 (the Ingestor) owns the transaction, should hold ``self.lock`` around it, and
 publishes any events itself.
 
@@ -103,6 +104,23 @@ TRUST_VALUES = frozenset({"known", "new", "unwanted"})
 SCAN_POLICY_VALUES = frozenset({"normal", "never"})
 LINK_KINDS = frozenset({"wired", "wifi", "mesh_backhaul"})
 WRITE_ACTORS = frozenset({"user", "claude", "system"})
+
+# Most devices one nightly expiry run forgets, so the batch (one change row per device,
+# interface and service) cannot bury History; a backlog drains over the following nights.
+EXPIRE_DEVICES_PER_RUN = 100
+# Devices expire_uncurated_devices may forget: never curated (nothing a person or Claude
+# wrote, no placement) and not seen since the cutoff (bound twice, as ?). A saved topology
+# position is deliberately not checked: the first drag in the topology view pins every node.
+_UNCURATED_SQL = (
+    "SELECT d.id FROM device d WHERE d.trust = 'new' AND d.online = 0"
+    " AND d.scan_policy = 'normal' AND d.last_seen < ?"
+    " AND d.owner IS NULL AND d.notes IS NULL AND d.place_id IS NULL"
+    " AND d.pos_x IS NULL AND d.pos_y IS NULL AND d.roaming = 0"
+    " AND NOT EXISTS (SELECT 1 FROM field_source f WHERE f.entity = 'device'"
+    "  AND f.entity_id = d.id AND f.actor NOT LIKE 'collector:%')"
+    " AND NOT EXISTS (SELECT 1 FROM interface i WHERE i.device_id = d.id AND i.last_seen >= ?)"
+    " ORDER BY d.id"
+)
 
 _PLACE_COLUMNS = ("id", "name", "floor", "polygon")
 _TEXT_FIELDS = frozenset({"name", "type", "icon", "owner", "notes"})
@@ -1319,20 +1337,67 @@ class Service:
             self._device_row(device_id)
             self._refuse_if_referenced(device_id, "forgetting")
             batch_id = self.begin_batch(actor)
-            for table in ("interface", "service"):
-                for (row_id,) in self.conn.execute(
-                    f"SELECT id FROM {table} WHERE device_id = ? ORDER BY id", (device_id,)
-                ).fetchall():
-                    self._log_change(
-                        batch_id, table, row_id, "*", self._snapshot(table, row_id), None
-                    )
-                    self._delete_entity(table, row_id)
-            self._log_change(
-                batch_id, "device", device_id, "*", self._snapshot("device", device_id), None
-            )
-            self._delete_entity("device", device_id)
+            self._forget_rows(batch_id, device_id)
         self._publish(batch_id, actor)
         return batch_id
+
+    def _forget_rows(self, batch_id: int, device_id: int) -> None:
+        """Log and delete a device's interfaces, services and the device itself.
+
+        The caller owns the transaction and has checked ``_refuse_if_referenced``.
+        """
+        for table in ("interface", "service"):
+            for (row_id,) in self.conn.execute(
+                f"SELECT id FROM {table} WHERE device_id = ? ORDER BY id", (device_id,)
+            ).fetchall():
+                self._log_change(batch_id, table, row_id, "*", self._snapshot(table, row_id), None)
+                self._delete_entity(table, row_id)
+        self._log_change(
+            batch_id, "device", device_id, "*", self._snapshot("device", device_id), None
+        )
+        self._delete_entity("device", device_id)
+
+    def expire_uncurated_devices(
+        self, older_than_days: int, *, limit: int = EXPIRE_DEVICES_PER_RUN
+    ) -> int:
+        """Forget devices nobody curated that have not been seen for ``older_than_days``.
+
+        Returns how many were forgotten. ``0`` days means never: nothing is touched.
+
+        A device qualifies when it is ``trust='new'``, offline, ``scan_policy='normal'``,
+        has no owner, notes, room, floor-plan point or roaming flag, has no field written by
+        ``user``, ``claude`` or ``system`` (only collectors named it, if anything), and
+        neither it nor any of its interfaces was seen since the cutoff. A saved topology
+        position does not count as curation: the first drag pins every node.
+
+        Devices ``forget_device`` would refuse (links, Bluetooth identities, a linked
+        scanner) are skipped and tried again next run.
+
+        Logged, but compactly: one batch for the whole run (actor ``system``), at most
+        ``limit`` devices per run so a first run on a large backlog does not bury History
+        (the rest go on later nights). *History -> Undo* on the batch restores them all.
+        """
+        self._check_days(older_than_days)
+        if older_than_days == 0:
+            return 0
+        cutoff = iso(self.clock() - timedelta(days=older_than_days))
+        forgotten = 0
+        batch_id = 0
+        with self._write_txn():
+            ids = [int(r[0]) for r in self.conn.execute(_UNCURATED_SQL, (cutoff, cutoff))]
+            for device_id in ids:
+                if forgotten >= limit:
+                    break
+                try:
+                    self._refuse_if_referenced(device_id, "forgetting")
+                except ValueError:
+                    continue
+                if not batch_id:
+                    batch_id = self.begin_batch("system")
+                self._forget_rows(batch_id, device_id)
+                forgotten += 1
+        self._publish(batch_id, "system")
+        return forgotten
 
     def _refuse_if_referenced(self, device_id: int, verb: str) -> None:
         """Refuse when links, Bluetooth identities or a linked scanner hang off the device."""
@@ -1719,6 +1784,41 @@ class Service:
         )
         with self._write_txn():
             cur = self.conn.execute("DELETE FROM ble_sighting WHERE minute < ?", (cutoff,))
+        return cur.rowcount
+
+    def prune_closed_leases(self, older_than_days: int) -> int:
+        """Delete closed ``ip_lease`` rows last seen before the cutoff; returns the count.
+
+        ``0`` days means never. Not logged in ``change``: leases are collector data (a
+        forgotten device's leases are logged with it, inside its interface snapshot).
+        """
+        self._check_days(older_than_days)
+        if older_than_days == 0:
+            return 0
+        cutoff = iso(self.clock() - timedelta(days=older_than_days))
+        with self._write_txn():
+            cur = self.conn.execute(
+                "DELETE FROM ip_lease WHERE closed = 1 AND last_seen < ?", (cutoff,)
+            )
+        return cur.rowcount
+
+    def prune_services(self, older_than_days: int) -> int:
+        """Delete ``service`` rows last seen before the cutoff; returns the count.
+
+        ``0`` days means never. Not logged in ``change`` (collector data), except that a
+        service named in the change log (a claim moved or merged it) is kept, so undoing
+        that claim never meets a missing row.
+        """
+        self._check_days(older_than_days)
+        if older_than_days == 0:
+            return 0
+        cutoff = iso(self.clock() - timedelta(days=older_than_days))
+        with self._write_txn():
+            cur = self.conn.execute(
+                "DELETE FROM service WHERE last_seen < ? AND NOT EXISTS ("
+                "SELECT 1 FROM change c WHERE c.entity = 'service' AND c.entity_id = service.id)",
+                (cutoff,),
+            )
         return cur.rowcount
 
     @staticmethod
