@@ -27,6 +27,12 @@ supervisor="supervise-daemon"
 respawn_delay=5
 respawn_max=5
 respawn_period=300
+# Health check (supervise-daemon runs healthcheck() every healthcheck_timer seconds after
+# healthcheck_delay, and unhealthy() when it fails). It asks GET /healthz, which is 200 only
+# while the database answers and the scheduler runs; an unhealthy service is restarted like a
+# crashed one. Each check waits at most 5 seconds for the answer.
+healthcheck_delay=120
+healthcheck_timer=60
 capabilities="^cap_net_raw,^cap_net_admin"
 # nmap otherwise assumes a non-root user cannot send raw packets and falls back
 # to slower connect scans. Only correct with the ambient capabilities above,
@@ -45,4 +51,47 @@ depend() {
 start_pre() {
 	checkpath -d -m 0700 -o lanscape:lanscape "$LANSCAPE_DATA_DIR"
 	checkpath -f -m 0640 -o lanscape:lanscape /var/log/lanscape-atlas.log
+}
+
+# Where the service listens comes from config.toml (bind_host and bind_port, with the same
+# defaults as the app). A wildcard bind is asked on the loopback address. Only an answer
+# that is not HTTP 200 (or no answer at all) counts as unhealthy: a config file that cannot
+# be read or parsed does not, since a health check must not restart a service it cannot
+# locate. Loopback is always in the app's Host allowlist.
+healthcheck() {
+	/opt/lanscape-atlas/venv/bin/python -I -c '
+import sys
+import tomllib
+import urllib.request
+
+try:
+    with open(sys.argv[1], "rb") as fh:
+        conf = tomllib.load(fh)
+    host = str(conf.get("bind_host", "127.0.0.1"))
+    port = int(conf.get("bind_port", 8720))
+except FileNotFoundError:
+    host, port = "127.0.0.1", 8720
+except (OSError, ValueError):
+    sys.exit(0)
+if host in ("", "0.0.0.0"):
+    host = "127.0.0.1"
+elif host == "::":
+    host = "::1"
+if ":" in host:
+    host = "[" + host + "]"
+# No proxy: this is the loopback address, whatever the environment says.
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+try:
+    with opener.open(f"http://{host}:{port}/healthz", timeout=5) as resp:
+        sys.exit(0 if resp.status == 200 else 1)
+except Exception as exc:
+    print(f"healthz: {exc}", file=sys.stderr)
+    sys.exit(1)
+' "$LANSCAPE_DATA_DIR/config.toml"
+}
+
+unhealthy() {
+	# Failing here is what asks supervise-daemon to stop the service and start it again.
+	ewarn "$RC_SVCNAME: /healthz failed, restarting"
+	return 1
 }

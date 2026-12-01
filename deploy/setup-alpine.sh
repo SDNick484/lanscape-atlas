@@ -126,6 +126,8 @@ LOCK_DIR=/run/$APP-setup.lock
 MIN_OPENRC="0.45"
 # How long the smoke test waits for a collector run that finished after the start.
 SMOKE_RUN_WAIT_S=150
+# How long it waits for /healthz to answer 200, and then for the API to answer with the token.
+SMOKE_API_WAIT_S=60
 
 DRY_RUN=0
 # upgrade (install or upgrade) or restore (--restore).
@@ -1952,7 +1954,7 @@ start_service() {
 # The token is read from config.toml inside python and sent as a header; it is never
 # on a command line or printed. Exit status 1 = something is wrong.
 run_smoke() { # run_smoke OUTFILE
-	python3 -I - "$BIND_HOST" "$BIND_PORT" "$CONF" "$SVC_STARTED_AT" "$SMOKE_RUN_WAIT_S" >"$1" 2>&1 <<'PY'
+	python3 -I - "$BIND_HOST" "$BIND_PORT" "$CONF" "$SVC_STARTED_AT" "$SMOKE_RUN_WAIT_S" "$SMOKE_API_WAIT_S" >"$1" 2>&1 <<'PY'
 import json
 import os
 import sys
@@ -1961,7 +1963,7 @@ import tomllib
 import urllib.error
 import urllib.request
 
-host, port, conf, started, run_wait = sys.argv[1:6]
+host, port, conf, started, run_wait, api_wait = sys.argv[1:7]
 # config.toml is in the service user's directory: never read it through a link.
 with os.fdopen(os.open(conf, os.O_RDONLY | os.O_NOFOLLOW), "rb") as fh:
     token = tomllib.load(fh).get("api_token", "") or ""
@@ -1990,8 +1992,18 @@ def wait(fn, seconds):
         time.sleep(3)
 
 
-if not wait(lambda: get("/api/v1/collectors") is not None, 60):
-    print("API did not answer within 60 s")
+def healthy():
+    # /healthz is 200 only while the database answers and the scheduler runs; it needs no
+    # token (a 503 raises HTTPError, which wait() treats as not yet).
+    with urllib.request.urlopen(base + "/healthz", timeout=10) as resp:
+        return resp.status == 200
+
+
+if not wait(healthy, int(api_wait)):
+    print(f"/healthz did not answer 200 within {api_wait} s")
+    sys.exit(1)
+if not wait(lambda: get("/api/v1/collectors") is not None, int(api_wait)):
+    print(f"API did not answer with the token within {api_wait} s")
     sys.exit(1)
 print("API is up")
 
@@ -2046,7 +2058,7 @@ PY
 smoke_test() {
 	step "Smoke test"
 	if [ "$DRY_RUN" = 1 ]; then
-		note "(dry-run) would: query /api/v1/collectors and /api/v1/devices with the token, then tail $LOG_FILE"
+		note "(dry-run) would: query /healthz, then /api/v1/collectors and /api/v1/devices with the token, then tail $LOG_FILE"
 		return 0
 	fi
 	out=$RUN_TMP/smoke.out
