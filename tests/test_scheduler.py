@@ -925,3 +925,83 @@ async def test_record_status_ok_and_error_redacted(runner, db, clock) -> None:
     runner.record_status("bluetooth", None)
     st = status(db, "bluetooth")
     assert st["consecutive_failures"] == 0 and st["last_ok"] == iso(clock())
+
+
+# ------------------------------------------------------------ startup offline sweep
+
+MAC2 = "00:00:5e:00:53:02"
+
+
+def _online_flags(db) -> dict[str, int]:
+    return {
+        r["address"]: r["online"]
+        for r in db.execute(
+            "select i.address, d.online from device d join interface i on i.device_id = d.id"
+        )
+    }
+
+
+def _offline_events(events) -> list[int]:
+    return [e.payload["device_id"] for e in events.recorded if e.name == "device.offline"]
+
+
+async def test_start_scheduler_holds_the_sweep_for_interval_collectors(
+    settings, runner, svc
+) -> None:
+    cs = [FakeCollector("arp"), LongLivedCollector("mdns"), FakeCollector("nmap_light")]
+    sched = await start_scheduler(settings, runner, cs, svc)
+    sched.pause()
+    try:
+        # nmap_light runs by cron, so the hold does not wait for it.
+        assert runner.ingestor.offline_sweep_waiting == {"arp", "mdns"}
+        assert not runner.ingestor.offline_sweep_ready
+    finally:
+        await stop_scheduler(sched, cs)
+
+
+async def test_start_scheduler_without_interval_collectors_holds_nothing(
+    settings, runner, svc
+) -> None:
+    runner.ingestor.hold_offline_sweep(["stale"])  # a hold from an earlier start is replaced
+    sched = await start_scheduler(settings, runner, [], svc)
+    sched.pause()
+    try:
+        assert runner.ingestor.offline_sweep_ready
+    finally:
+        await stop_scheduler(sched, [])
+
+
+async def test_run_once_reports_success_but_not_failure_to_the_hold(runner) -> None:
+    runner.ingestor.hold_offline_sweep(["arp", "ssdp"])
+    await runner.run_once(FakeCollector("arp", exc=OSError("boom")))
+    assert runner.ingestor.offline_sweep_waiting == {"arp", "ssdp"}
+    await runner.run_once(FakeCollector("arp"))  # no observations is still a completed run
+    assert runner.ingestor.offline_sweep_waiting == {"ssdp"}
+
+
+async def test_restart_after_downtime_sends_no_offline_for_devices_seen_in_first_run(
+    settings, runner, svc, db, clock, events
+) -> None:
+    runner.ingestor.ingest([obs("arp", MAC, IP), obs("arp", MAC2, "192.0.2.11")])
+    clock.advance(hours=3)  # the downtime: longer than any grace
+    events.recorded.clear()
+    arp = FakeCollector(
+        "arp",
+        [Observation("arp", clock(), None, MAC, IP, None, {})],  # only the first device is back
+    )
+    mdns = LongLivedCollector("mdns")
+    sched = await start_scheduler(settings, runner, [arp, mdns], svc)
+    sched.pause()  # the test drives the jobs
+    presence = sched.get_job("presence")
+    try:
+        await presence.func(*presence.args)  # the startup presence job, before any collector
+        assert _offline_events(events) == []
+        await runner.run_if_due(arp)
+        await presence.func(*presence.args)
+        assert _offline_events(events) == []  # mdns has not reported yet
+        await runner.run_if_due(mdns)
+        await presence.func(*presence.args)
+        assert _offline_events(events) == [2]  # the device that did not come back, once
+        assert _online_flags(db) == {MAC: 1, MAC2: 0}
+    finally:
+        await stop_scheduler(sched, [mdns], runner)

@@ -48,6 +48,7 @@ from lanscape_atlas.events import EventBus
 from lanscape_atlas.ingest import Ingestor
 from lanscape_atlas.mcp_server import build_mcp
 from lanscape_atlas.oui import OuiDB
+from lanscape_atlas.presence import presence_timing
 from lanscape_atlas.scheduler import CollectorRunner, start_scheduler, stop_scheduler
 from lanscape_atlas.service import Service, StaleShapes, StaleWrite, UndoConflict
 from lanscape_atlas.store.db import migrate, open_db
@@ -452,6 +453,7 @@ def create_app(
     events = EventBus()
     service = Service(db, events, clock, ip_match_window_min=settings.ip_match_window_min)
     oui = OuiDB.load_data_dir(settings.data_dir)
+    timing = presence_timing(settings)
     ingestor = Ingestor(
         db,
         service,
@@ -459,6 +461,8 @@ def create_app(
         oui,
         clock,
         ip_match_window=timedelta(minutes=settings.ip_match_window_min),
+        grace=timing.grace,
+        mobile_grace=timing.mobile_grace,
     )
     runner = CollectorRunner.from_settings(settings, service, ingestor, clock)
     collectors = build_collectors(settings, service)

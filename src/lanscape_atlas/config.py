@@ -28,6 +28,8 @@ _TOP_KEYS = frozenset(
         "observation_retention_days",
         "ip_match_window_min",
         "allowed_hosts",
+        "presence_grace_min",
+        "mobile_presence_grace_min",
         "router",
         "home_assistant",
         "bluetooth",
@@ -100,6 +102,11 @@ class Settings:
     # Extra Host header values the whole app accepts, with or without api_token
     # (DNS-rebinding protection); "name:*" allows any port, "*" turns the check off.
     allowed_hosts: tuple[str, ...] = ()
+    # Explicit presence grace in minutes; None derives it from the collector intervals
+    # (lanscape_atlas.presence.presence_timing). The mobile one covers phones, tablets
+    # and laptops.
+    presence_grace_min: int | None = None
+    mobile_presence_grace_min: int | None = None
 
 
 def _get(
@@ -114,6 +121,10 @@ def _get(
         names = "/".join(t.__name__ for t in types)
         raise ValueError(f"config key {where}{key!r} must be {names}, got {type(v).__name__}")
     return v
+
+
+def _opt_int_in(d: Mapping[str, Any], key: str, lo: int) -> int | None:
+    return _int_in(d, key, lo, lo) if key in d else None
 
 
 def _table(d: Mapping[str, Any], key: str) -> Mapping[str, Any]:
@@ -274,4 +285,6 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] = os.environ)
         bluetooth=bluetooth,
         collectors=collectors,
         allowed_hosts=tuple(hosts),
+        presence_grace_min=_opt_int_in(raw, "presence_grace_min", 1),
+        mobile_presence_grace_min=_opt_int_in(raw, "mobile_presence_grace_min", 1),
     )

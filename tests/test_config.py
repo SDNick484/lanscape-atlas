@@ -298,3 +298,33 @@ def test_example_config_loads_without_warnings(caplog: pytest.LogCaptureFixture)
     with caplog.at_level("WARNING", logger="lanscape_atlas.config"):
         load_settings(ROOT / "config.example.toml", env={})
     assert [r for r in caplog.records if r.name == "lanscape_atlas.config"] == []
+
+
+def test_presence_grace_defaults_to_derived_and_loads_overrides(tmp_path: Path) -> None:
+    s = load_settings(tmp_path / "missing.toml", env={})
+    assert (s.presence_grace_min, s.mobile_presence_grace_min) == (None, None)
+    p = tmp_path / "c.toml"
+    p.write_text("presence_grace_min = 45\nmobile_presence_grace_min = 90\n")
+    s = load_settings(p, env={})
+    assert (s.presence_grace_min, s.mobile_presence_grace_min) == (45, 90)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["presence_grace_min = 0\n", 'presence_grace_min = "10"\n', "mobile_presence_grace_min = -1\n"],
+)
+def test_presence_grace_must_be_a_positive_integer(tmp_path: Path, text: str) -> None:
+    p = tmp_path / "c.toml"
+    p.write_text(text)
+    with pytest.raises(ValueError, match="presence_grace_min"):
+        load_settings(p, env={})
+
+
+def test_presence_grace_keys_are_not_flagged_unknown(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    p = tmp_path / "c.toml"
+    p.write_text("presence_grace_min = 20\nmobile_presence_grace_min = 60\n")
+    with caplog.at_level("WARNING", logger="lanscape_atlas.config"):
+        load_settings(p, env={})
+    assert [r for r in caplog.records if r.name == "lanscape_atlas.config"] == []
