@@ -41,6 +41,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from lanscape_atlas import __version__
 from lanscape_atlas.bluetooth.runtime import BluetoothRuntime
 from lanscape_atlas.clock import Clock, utcnow
 from lanscape_atlas.collectors import build_collectors
@@ -575,7 +576,7 @@ def create_app(
     # the vendored page instead.
     app = FastAPI(
         title="lanscape-atlas",
-        version="0.1.0",
+        version=__version__,
         lifespan=lifespan,
         openapi_url="/api/openapi.json",
         docs_url=None,

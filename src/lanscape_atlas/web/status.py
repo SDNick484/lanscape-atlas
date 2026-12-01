@@ -9,6 +9,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 
+from lanscape_atlas import __version__
+from lanscape_atlas.build_info import deployed_commit
 from lanscape_atlas.errors import Invalid
 from lanscape_atlas.service import ble_queries as bq
 from lanscape_atlas.service import queries as q
@@ -85,6 +87,7 @@ def status_page(
             "scanners": rows,
             "hidden": hidden,
             "notify": notifier.health() if notifier is not None else None,
+            "build": {"version": __version__, "commit": deployed_commit()},
             "flash": ("ok", msg) if msg else None,
         },
     )

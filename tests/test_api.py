@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from conftest import FixedClock
 from helpers.plan import SQ_POINTS
+from lanscape_atlas import __version__, build_info
 from lanscape_atlas.bluetooth.aggregator import BLE_MINUTE_FMT, MinuteRow
 from lanscape_atlas.bluetooth.match import Identity
 from lanscape_atlas.config import Settings
@@ -1430,3 +1431,22 @@ def test_every_response_field_is_required_except_heard(client: TestClient) -> No
         if field not in body.get("required", [])
     }
     assert optional == {"PlacedDevice.heard", "RoamingDevice.heard", "UnplacedDevice.heard"}
+
+
+def test_status_snapshot(app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``/api/v1/status``: the version and the commit the installer stamped."""
+    stamp = tmp_path / ".deployed-commit"
+    stamp.write_text("0123456789abcdef0123456789abcdef01234567\n")
+    monkeypatch.setattr(build_info, "DEPLOYED_COMMIT_FILE", stamp)
+    with TestClient(app) as c:
+        _assert_snapshot("status", c.get("/api/v1/status"))
+
+
+def test_status_commit_is_null_without_stamp(
+    app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(build_info, "DEPLOYED_COMMIT_FILE", tmp_path / "absent")
+    with TestClient(app) as c:
+        body = c.get("/api/v1/status").json()
+    assert body["commit"] is None
+    assert body["version"] == __version__

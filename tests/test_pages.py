@@ -968,3 +968,40 @@ def test_theme_script_is_synchronous_and_runs_before_the_stylesheet(client: Test
         assert f'name="theme" value="{value}"' in html
     assert 'value="system" checked>' in html
     assert client.get("/static/theme.js").status_code == 200
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def test_status_shows_version_and_deployed_commit(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lanscape_atlas import __version__, build_info
+
+    stamp = tmp_path / ".deployed-commit"
+    stamp.write_text(SHA + "\n")
+    monkeypatch.setattr(build_info, "DEPLOYED_COMMIT_FILE", stamp)
+    r = client.get("/status")
+    assert r.status_code == 200
+    assert f'<span class="mono">{__version__}</span>' in r.text
+    assert f'<span class="mono">{SHA[:12]}</span>' in r.text
+    assert "commit not recorded" not in r.text
+
+
+def test_status_says_commit_not_recorded_without_stamp(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lanscape_atlas import __version__, build_info
+
+    monkeypatch.setattr(build_info, "DEPLOYED_COMMIT_FILE", tmp_path / "absent")
+    r = client.get("/status")
+    assert r.status_code == 200
+    assert 'id="build"' in r.text and "lanscape-atlas" in r.text
+    assert f'<span class="mono">{__version__}</span>, commit not recorded' in r.text
+
+
+def test_openapi_version_is_the_package_version(client: TestClient) -> None:
+    from lanscape_atlas import __version__
+
+    spec = client.get("/api/openapi.json").json()
+    assert spec["info"]["version"] == __version__
