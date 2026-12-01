@@ -6,7 +6,9 @@ import sqlite3
 from importlib import resources
 from pathlib import Path
 
-SCHEMA_VERSION = 7
+from lanscape_atlas.observation import payload_digest
+
+SCHEMA_VERSION = 8
 
 
 class _Connection(sqlite3.Connection):
@@ -62,6 +64,8 @@ def migrate(conn: sqlite3.Connection) -> int:
         raise RuntimeError(
             f"database schema version {current} is newer than supported {SCHEMA_VERSION}"
         )
+    # Migration 0008 fills observation.digest in SQL, which has no SHA-256 of its own.
+    conn.create_function("atlas_payload_digest", 1, payload_digest, deterministic=True)
     if current == 0:
         script = resources.files("lanscape_atlas.store").joinpath("schema.sql").read_text("utf-8")
         _apply(conn, script, 1)
