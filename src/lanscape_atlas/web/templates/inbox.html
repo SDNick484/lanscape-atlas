@@ -3,9 +3,24 @@
 {% block content %}
 <h1>Inbox <span class="muted count">{{ items|length }}</span></h1>
 <p class="muted">New devices and devices seen only by random MACs. Mark them, name them, or claim a random MAC onto a device you already know.</p>
+{% if items %}
+<form id="inbox-bulk" class="inbox-bulk" method="post" action="{{ root }}/inbox/bulk">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <span class="muted">Selected devices:</span>
+  <button type="submit" name="action" value="known">Mark known</button>
+  <button type="submit" name="action" value="unwanted" class="secondary">Mark unwanted</button>
+  <span class="muted">
+    <a href="{{ root }}/inbox?select=all" data-select="all">Select all</a>
+    &middot; <a href="{{ root }}/inbox" data-select="none">Select none</a>
+    <span id="inbox-selected" aria-live="polite"></span>
+  </span>
+  <span class="muted">At most {{ bulk_max }} at once. One Undo in History reverses the whole batch.</span>
+</form>
+{% endif %}
 {% for it in items %}{% set d = it.device %}
 <article class="inbox-item card" id="inbox-{{ d.id }}">
   <header>
+    <input type="checkbox" form="inbox-bulk" name="device_id" value="{{ d.id }}" aria-label="Select {{ d.name or '(unnamed)' }}"{% if select_all %} checked{% endif %}>
     <span class="dot {{ 'online' if d.online else 'offline' }}"></span>
     <a class="name" href="{{ root }}/devices/{{ d.id }}">{{ d.name or "(unnamed)" }}</a>
     <span class="tag {{ d.trust }}">{{ d.trust }}</span>
@@ -28,20 +43,33 @@
     </form>
   </div>
   {% for i in it.interfaces %}
-  <form class="inline claim" method="post" action="{{ root }}/interfaces/{{ i.id }}/claim">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="claim" data-interface="{{ i.id }}">
     <span class="mono">{{ i.address }}</span>{% if i.is_random %} <span class="tag new">random</span>{% endif %}
-    <label>claim onto
-      <select name="device_id" required>
-        <option value="">choose a known device</option>
-        {% for k in known if k.id != d.id %}<option value="{{ k.id }}">{{ k.name or "(unnamed)" }}</option>{% endfor %}
-      </select>
-    </label>
-    <button type="submit" class="secondary"{% if not known %} disabled title="Mark a device known first"{% endif %}>Claim</button>
-  </form>
+    <form class="inline claim-find" method="get" action="{{ root }}/inbox#inbox-{{ d.id }}">
+      <input type="hidden" name="claim" value="{{ i.id }}">
+      <span class="claim-search">
+        <input type="search" name="q" value="{{ search.q if search and search.interface_id == i.id else '' }}" placeholder="Search for a device to claim onto" aria-label="Search for a device to claim {{ i.address }} onto" maxlength="100" size="28" autocomplete="off">
+      </span>
+      <button type="submit" class="secondary">Search</button>
+    </form>
+    <form class="inline claim-pick" method="post" action="{{ root }}/interfaces/{{ i.id }}/claim">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if search and search.interface_id == i.id %}
+      {% for r in search.results %}
+      <button type="submit" name="device_id" value="{{ r.device_id }}" class="secondary">Claim onto {{ r.name or "(unnamed)" }}{% if r.type %} ({{ r.type }}){% endif %}</button>
+      {% else %}
+      <span class="muted">No other device matches &ldquo;{{ search.q }}&rdquo;.</span>
+      {% endfor %}
+      {% endif %}
+    </form>
+  </div>
   {% endfor %}
 </article>
 {% else %}
 <p class="empty">Inbox is empty.</p>
 {% endfor %}
+<script src="{{ root }}/static/atlas-common.js" defer></script>
+<script src="{{ root }}/static/atlas-http.js" defer></script>
+<script src="{{ root }}/static/atlas-search.js" defer></script>
+<script src="{{ root }}/static/atlas-inbox.js" defer data-root="{{ root }}"></script>
 {% endblock %}

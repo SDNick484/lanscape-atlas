@@ -159,8 +159,8 @@ def test_inbox_lists_new_devices(client: TestClient, service: Service) -> None:
     html = client.get("/inbox").text
     assert html.count('class="inbox-item') == 42
     assert f'id="inbox-{thermo.id}"' not in html
-    # The claim select offers known devices.
-    assert f'<option value="{thermo.id}">Thermostat</option>' in html
+    # The claim targets are searched for, not listed in a select.
+    assert "<option" not in html
     assert _post(client, f"/inbox/{plug.id}/maybe").status_code == 404
 
 
@@ -968,3 +968,174 @@ def test_theme_script_is_synchronous_and_runs_before_the_stylesheet(client: Test
         assert f'name="theme" value="{value}"' in html
     assert 'value="system" checked>' in html
     assert client.get("/static/theme.js").status_code == 200
+
+
+# ------------------------------------------------------- Inbox: bulk and claim search
+
+
+def _inbox_ids(client: TestClient) -> list[int]:
+    html = client.get("/inbox").text
+    return [int(m) for m in re.findall(r'<article class="inbox-item card" id="inbox-(\d+)"', html)]
+
+
+def _ticked(html: str) -> int:
+    boxes = re.findall(r'<input type="checkbox" form="inbox-bulk"[^>]*>', html)
+    return sum(" checked" in b for b in boxes)
+
+
+def _batch_count(service: Service) -> int:
+    with service.lock:
+        return int(service.conn.execute("SELECT count(*) FROM batch").fetchone()[0])
+
+
+def _trust_of(service: Service, ids: list[int]) -> list[str]:
+    return [_view(service, i).trust for i in ids]
+
+
+def test_inbox_rows_have_checkboxes_tied_to_the_bulk_form(client: TestClient) -> None:
+    html = client.get("/inbox").text
+    ids = _inbox_ids(client)
+    assert len(ids) == 44
+    # The checkbox sits outside the bulk form (forms do not nest): it is tied by form=.
+    assert html.count('type="checkbox" form="inbox-bulk" name="device_id"') == len(ids)
+    assert 'id="inbox-bulk" class="inbox-bulk" method="post" action="/inbox/bulk"' in html
+    assert 'name="action" value="known"' in html and 'name="action" value="unwanted"' in html
+    assert _ticked(html) == 0
+    # Without JavaScript, "Select all" is a link that renders every box ticked.
+    assert 'href="/inbox?select=all"' in html
+    ticked = client.get("/inbox", params={"select": "all"}).text
+    assert _ticked(ticked) == len(ids)
+    assert _ticked(client.get("/inbox", params={"select": "nope"}).text) == 0
+
+
+def test_inbox_has_no_live_refresh_that_could_clear_ticked_boxes(client: TestClient) -> None:
+    html = client.get("/inbox").text
+    assert "hx-get" not in html and "hx-trigger" not in html and "atlas:devices" not in html
+    js = client.get("/static/atlas-inbox.js").text
+    assert "atlas:" not in js and "innerHTML" not in js
+
+
+def test_inbox_bulk_marks_selected_in_one_batch_with_one_undo(
+    client: TestClient, service: Service
+) -> None:
+    ids = _inbox_ids(client)
+    chosen, others = ids[:3], ids[3:]
+    before = _batch_count(service)
+    r = _post(client, "/inbox/bulk", {"device_id": [str(i) for i in chosen], "action": "known"})
+    assert r.status_code == 303 and r.headers["location"].endswith("/inbox")
+    assert _batch_count(service) == before + 1
+    assert _trust_of(service, chosen) == ["known"] * 3
+    assert set(_trust_of(service, others)) == {"new"}
+    assert _inbox_ids(client) == others
+    with service.lock:
+        batch = q.recent_changes(service.conn, limit=1)[0].batch_id
+        assert {c.entity_id for c in q.recent_changes(service.conn, limit=10)} >= set(chosen)
+    history = client.get("/history").text
+    assert history.count(f'action="/history/{batch}/undo"') == 1  # one entry, one Undo
+    assert _post(client, f"/history/{batch}/undo").status_code in (200, 303)
+    assert _trust_of(service, chosen) == ["new"] * 3
+    assert _inbox_ids(client) == ids
+
+
+def test_inbox_bulk_unwanted_and_repeated_ids(client: TestClient, service: Service) -> None:
+    ids = _inbox_ids(client)[:2]
+    r = _post(
+        client,
+        "/inbox/bulk",
+        {"device_id": [str(ids[0]), str(ids[0]), str(ids[1])], "action": "unwanted"},
+    )
+    assert r.status_code == 303
+    assert _trust_of(service, ids) == ["unwanted"] * 2
+
+
+def test_inbox_bulk_refusals_render_inline_and_write_nothing(
+    client: TestClient, service: Service
+) -> None:
+    ids = _inbox_ids(client)
+    before = _batch_count(service)
+    cases: list[tuple[dict[str, Any], int, str]] = [
+        ({"action": "known"}, 422, "tick at least one device"),
+        ({"device_id": [str(ids[0])]}, 422, "choose Mark known or Mark unwanted"),
+        ({"device_id": [str(ids[0])], "action": "forget"}, 422, "choose Mark known"),
+        ({"device_id": [str(ids[0]), "x"], "action": "known"}, 422, "not a device id"),
+        ({"device_id": [str(ids[0]), "0"], "action": "known"}, 422, "not a device id"),
+        ({"device_id": [str(ids[0]), str(2**63)], "action": "known"}, 422, "not a device id"),
+        (
+            {"device_id": [str(ids[0]), "999999"], "action": "known"},
+            404,
+            "no device with id 999999",
+        ),
+    ]
+    for data, status, message in cases:
+        r = _post(client, "/inbox/bulk", data)
+        assert r.status_code == status and _is_html(r), data
+        assert 'class="flash error"' in r.text and message in r.text, data
+        assert 'class="inbox-item' in r.text  # the page is still the Inbox
+    too_many = [str(i) for i in range(1, 502)]
+    r = _post(client, "/inbox/bulk", {"device_id": too_many, "action": "known"})
+    assert r.status_code == 422 and "at most 500 devices" in r.text
+    assert _batch_count(service) == before
+    assert _view(service, ids[0]).trust == "new"
+
+
+def test_inbox_bulk_needs_the_csrf_token(client: TestClient, service: Service) -> None:
+    ids = _inbox_ids(client)
+    _token(client)
+    r = client.post("/inbox/bulk", data={"device_id": [str(ids[0])], "action": "known"})
+    assert r.status_code == 403
+    assert _view(service, ids[0]).trust == "new"
+
+
+def _random_mac_pair(service: Service) -> tuple[q.DeviceSummary, q.DeviceSummary, int]:
+    a, b = q.list_devices(service.conn, q="office-laptop", limit=10)
+    return a, b, _view(service, b.id).interfaces[0].id
+
+
+def test_inbox_claim_search_without_javascript(client: TestClient, service: Service) -> None:
+    a, b, iface = _random_mac_pair(service)
+    assert "<select" not in client.get("/inbox").text
+    html = client.get("/inbox", params={"claim": iface, "q": "OFFICE"}).text
+    # The field keeps what was typed and the ranked match is a button that POSTs the claim.
+    assert 'name="q" value="OFFICE"' in html
+    claim_form = html.split(f'action="/interfaces/{iface}/claim"', 1)[1].split("</form>", 1)[0]
+    assert "Claim onto" in claim_form and f'name="device_id" value="{a.id}"' in claim_form
+    assert f'value="{b.id}"' not in claim_form  # not the interface's own device
+    r = _post(client, f"/interfaces/{iface}/claim", {"device_id": str(a.id)})
+    assert r.status_code == 303
+    assert iface in {i.id for i in _view(service, a.id).interfaces}
+
+
+def test_inbox_claim_search_edge_cases(client: TestClient, service: Service) -> None:
+    _a, _b, iface = _random_mac_pair(service)
+    none = client.get("/inbox", params={"claim": iface, "q": "zzz-no-such-device"}).text
+    assert "No other device matches" in none and "Claim onto" not in none
+    quoted = client.get("/inbox", params={"claim": iface, "q": XSS}).text
+    assert XSS not in quoted and XSS_ESCAPED in quoted
+    # An interface that is not in the Inbox, or a blank query, shows no results.
+    assert "Claim onto" not in client.get("/inbox", params={"claim": 999999, "q": "a"}).text
+    assert "Claim onto" not in client.get("/inbox", params={"claim": iface, "q": "  "}).text
+    assert client.get("/inbox", params={"claim": iface, "q": "x" * 101}).status_code == 422
+    assert client.get("/inbox", params={"claim": "0", "q": "a"}).status_code == 422
+
+
+def test_inbox_search_endpoint_ranks_like_the_other_search_boxes(
+    client: TestClient, service: Service
+) -> None:
+    from lanscape_atlas.web.search import search_devices
+
+    r = client.get("/inbox/search", params={"q": "office"})
+    assert r.status_code == 200
+    with service.lock:
+        want = search_devices(service.conn, "office", window_min=service.ip_match_window_min)
+    assert r.json() == want and want
+    assert client.get("/inbox/search").json() == []
+    assert client.get("/inbox/search", params={"q": "x" * 101}).status_code == 422
+    assert set(r.json()[0]) == {"device_id", "name", "type"}
+
+
+def test_inbox_page_loads_only_static_scripts(client: TestClient) -> None:
+    html = client.get("/inbox").text
+    assert "<script>" not in html and " onclick=" not in html
+    for name in ("atlas-common", "atlas-http", "atlas-search", "atlas-inbox"):
+        assert f'src="/static/{name}.js"' in html
+        assert client.get(f"/static/{name}.js").status_code == 200
