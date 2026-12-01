@@ -65,6 +65,9 @@ Everything on `main` so far, by build phase.
 - Presence grace follows the slowest presence collector, and no device is marked offline
   at startup before every collector has run once.
 - A smaller observation table: the dedup index is over a 16-byte payload digest.
+- `/healthz` for liveness and readiness, and Prometheus text metrics at `/metrics`
+  (behind the token when one is set). The init script restarts an unhealthy service, and
+  the installer's smoke test waits for `/healthz`.
 - Internal: the service, the web pages and the floor plan scripts are split into modules,
   with one copy of the shared web helpers, geometry and search code.
 
