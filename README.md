@@ -294,6 +294,8 @@ types are checked, nothing is extracted by path), if the database fails its inte
 if the backup's schema is newer than the installed code. The replaced `atlas.db` and
 `floorplan/` are moved, not deleted, into `$DATA_DIR/replaced-YYYYmmdd-HHMMSS/`; remove that
 directory when you are satisfied. An older schema is migrated when the service next starts.
+On the Alpine install, `deploy/setup-alpine.sh --restore` does this together with going back
+to the matching code: see [Upgrade and rollback](#upgrade-and-rollback).
 
 ## Bluetooth (Find)
 
@@ -673,9 +675,9 @@ the app and its dependencies as wheels (`pip wheel`, into a temporary directory 
 `/opt/lanscape-atlas`) at the versions pinned in the checkout's `constraints.txt`. If
 GitHub or PyPI cannot be reached, or a dependency has no usable wheel, the run ends
 there and the service was never stopped. Only then does it
-stop the service, install from those wheels (no network), back up the database (as
-`lanscape`; last three kept) when the code changed, render `config.toml` from `setup.env`, migrate and
-start the service. It finishes by refreshing the vendor list (`update-oui`; a failed
+stop the service, install from those wheels (no network), back up the database and the
+floor plans (`lanscape-atlas backup`, as `lanscape`; last three kept) when the code
+changed, render `config.toml` from `setup.env`, migrate and start the service. It finishes by refreshing the vendor list (`update-oui`; a failed
 download is only a warning; the running service picks up a new list without a restart)
 and a smoke test of `/api/v1/collectors` and `/api/v1/devices`. The API token is
 generated on the first run and kept afterwards unless you set `API_TOKEN`; the script
@@ -685,8 +687,8 @@ If a run fails after the service was stopped and before it was started again, th
 script starts the service again with whatever is installed at that point and says what
 that is: the step that failed, whether it is the previous version, the new code or a
 half-updated virtualenv, and whether the database migration had already started (in
-which case the code may not match the database and may not start; the pre-upgrade copy
-is in `/var/lib/lanscape-atlas/backups`). It reports the service as started only if
+which case the code may not match the database and may not start; the pre-upgrade backup
+is in `/var/lib/lanscape-atlas/backups`, and `--restore` below goes back to it). It reports the service as started only if
 `rc-service lanscape-atlas status` says so afterwards, and otherwise says it is down. A
 service that was not running when the script began is not started by a failed run.
 
@@ -761,6 +763,61 @@ Before each replace, the current file is copied to
 `/var/lib/lanscape-atlas/config.toml.YYYYmmdd-HHMMSS` (UTC, mode 0600); the newest five
 are kept. A `config.toml.prev` left by older versions of the script is not touched;
 delete it yourself once you no longer need it.
+
+### Upgrade and rollback
+
+Every run that changes the code takes a backup before it migrates the database:
+`/var/lib/lanscape-atlas/backups/atlas-backup-<UTC time>-<commit>.tar.gz`, the archive
+`lanscape-atlas backup` writes (the database and the floor plan images, mode 0600), made as
+`lanscape`. `<commit>` is the full hash of the version that was deployed until then, the one
+that wrote the data. The newest three archives named that way are kept. Other files in the
+directory are never pruned: a backup you made yourself, and the `atlas-*.db` copies that older
+versions of the script wrote (no floor plans in those; delete them when you no longer need
+them). A run that changes nothing, or a first install, takes none.
+
+To upgrade, run the script again; it deploys `REF` from `setup.env` (default `main`), or
+`--ref REF` for one run. Going back by running it with `--ref <old commit>` does not work
+once a migration has run: the older code stops at `database schema version N is newer
+than supported`, and the service is down. Use `--restore` instead:
+
+```sh
+sh setup-alpine.sh --restore --dry-run   # which backup and commit; changes nothing
+sh setup-alpine.sh --restore             # the newest upgrade backup, and the commit in its name
+sh setup-alpine.sh --restore atlas-backup-20261130-120000-<commit>.tar.gz
+sh setup-alpine.sh --restore /root/atlas-backup-20261101-000000.tar.gz --ref v0.3.0
+```
+
+Run it as root, from the checkout (`/opt/lanscape-atlas/src/deploy/setup-alpine.sh`) or from
+your copy; it asks nothing, so it can run from a script. In `--restore FILE`, `FILE` is a
+name in the backup directory or a path (the `lanscape` user must be able to read it). Without one, the newest
+backup that names a commit is used. `--ref` replaces the commit in the name, and is required
+for an archive that has none (one from `lanscape-atlas backup` run by hand). A restore:
+
+1. checks out the commit, builds its wheels (the network, as for an upgrade) and compares the
+   backup's schema version with the one that commit supports; a backup from a newer schema
+   than the code ends the run here, with the service still running;
+2. stops the service and restores the data with the installed `lanscape-atlas restore` (the
+   older commit may not have that command), which moves the current `atlas.db` and
+   `floorplan/` to `/var/lib/lanscape-atlas/replaced-<time>/` instead of deleting them. It
+   does not merge: whatever was recorded after the backup is only in that directory;
+3. installs the older code and starts the service; the smoke test runs as after an upgrade.
+
+Things that differ from an upgrade: the script that came with the older commit is not run
+(it knows nothing of `--restore`); `config.toml` is left as it is and not rendered again,
+so an older version that rejects a setting added since must be fixed by hand (the run says
+`the app cannot load config.toml`); no new backup is taken; and a commit older than
+`constraints.txt` is installed without it, with a warning, at the newest dependency
+versions its `pyproject.toml` allows, which is what a fresh install of it would have done.
+
+A later plain run deploys `REF` again and migrates the restored data forward again. To stay
+on the restored version, set `REF=<commit>` in `setup.env` (the script prints the line).
+Delete `replaced-*` once you no longer need it. If the restore itself fails after the
+service was stopped, the script starts the service again with what is installed and says
+whether the data had already been restored.
+
+This path was written against stubs of `rc-service`, `pip` and `su`, and against this
+checkout's own `lanscape-atlas backup` and `restore`; it was not tested on Alpine itself
+(OpenRC, `su`, busybox `ls`, `sort` and `grep`, a real downgrade of the dependencies).
 
 ### Commands
 
@@ -955,9 +1012,10 @@ follow a link, and sets their owner and mode through a descriptor opened with
 `O_NOFOLLOW` (not `install -d -o`, which follows a linked directory). `config.toml` and
 its timestamped backups are written into a temporary file the script made, opened
 without following a link and refused if it is no longer a regular file of root's with a
-single link, then renamed into place. The database backup before a migration is made by
-`lanscape` itself (into `/var/lib/lanscape-atlas/backups`, 0700, three kept), so root
-never opens the database or writes into that directory.
+single link, then renamed into place. The backup before a migration (`lanscape-atlas
+backup`) is made by `lanscape` itself (into `/var/lib/lanscape-atlas/backups`, 0700, three
+upgrade backups kept), and so are the listing, pruning and reading of that directory and the
+restore of `--restore`, so root never opens the database or writes into that directory.
 
 **Capabilities.** The init script still grants `cap_net_raw` and `cap_net_admin` as
 ambient capabilities, which the whole Python process and every child inherit, not only
