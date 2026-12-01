@@ -10,6 +10,12 @@
  * The fetch helper, the search combobox and the room colour rule are shared with the
  * floor plan page: atlas-common.js, atlas-http.js and atlas-search.js load first.
  *
+ * Live updates: atlas-live.js dispatches `atlas:topology` on <body> when the server says
+ * something changed. The page then fetches the graph again and applies it in place
+ * (applyGraph): node state, names and rooms are updated, new devices are added and laid
+ * out below the rest, forgotten ones removed, and the links diffed. Positions, the
+ * selection, the zoom and the open panel stay as they are.
+ *
  * Selecting two devices without a pointer: Enter in the search box picks a result and
  * makes it the only selection; Shift+Enter (or the "Add to selection" button, or a
  * Shift-click on a result) adds it to the selection instead, so "Connect selected" is
@@ -245,8 +251,10 @@
     return roots;
   }
 
-  function layoutUnpositioned(graph) {
-    var fresh = cy.nodes().filter(function (n) { return !n.data("saved"); });
+  // `only` limits it to those nodes (the ones a live update added); by default every
+  // node without a saved position.
+  function layoutUnpositioned(graph, only) {
+    var fresh = only || cy.nodes().filter(function (n) { return !n.data("saved"); });
     if (fresh.empty()) { return; }
     var edges = fresh.connectedEdges().filter(function (e) {
       return fresh.has(e.source()) && fresh.has(e.target());
@@ -364,6 +372,23 @@
     });
   }
 
+  // The three writes below change the graph the live refresh reads. Their requests and
+  // the reload that follows count as busy: a refresh never starts meanwhile, and one that
+  // began before is dropped, so a device just added is not removed by an older graph.
+  var writes = 0;   // writes started, ever
+  var writing = 0;  // writes in flight
+
+  function write(method, path, body) {
+    writes += 1;
+    writing += 1;
+    return request(method, path, body);
+  }
+
+  function wrote() {
+    writing -= 1;
+    if (!writing && liveWanted) { refreshLive(); }
+  }
+
   function onConnect() {
     var nodes = selectedNodes();
     if (nodes.length !== 2) { return; }
@@ -373,13 +398,13 @@
       kind: "wired"
     };
     connectBtn.disabled = true;
-    request("POST", "/topology/links", body).then(function () {
+    write("POST", "/topology/links", body).then(function () {
       setStatus("Connected " + nodes[0].data("label") + " and " + nodes[1].data("label") + ".");
       return syncEdges();
     }).catch(function (err) {
       setStatus("Could not connect: " + err.message, true);
       updateButtons();
-    });
+    }).then(wrote);
   }
 
   function onDelete() {
@@ -388,13 +413,13 @@
     var linkId = edges[0].data("linkId");
     if (!isId(linkId)) { return; }
     deleteBtn.disabled = true;
-    request("POST", "/topology/links/" + linkId + "/delete").then(function () {
+    write("POST", "/topology/links/" + linkId + "/delete").then(function () {
       setStatus("Link deleted.");
       return syncEdges();
     }).catch(function (err) {
       setStatus("Could not delete link: " + err.message, true);
       updateButtons();
-    });
+    }).then(wrote);
   }
 
   function onAdd(ev) {
@@ -408,7 +433,7 @@
       nameInput.focus();
       return;
     }
-    request("POST", "/topology/placeholder", { name: name, type: type }).then(function (res) {
+    write("POST", "/topology/placeholder", { name: name, type: type }).then(function (res) {
       if (!res || !isId(res.device_id)) { throw new Error("unexpected response"); }
       var ext = cy.extent();
       var el = nodeElement({
@@ -424,12 +449,15 @@
       showPanel(node);
     }).catch(function (err) {
       setStatus("Could not add device: " + err.message, true);
-    });
+    }).then(wrote);
   }
 
   // -------------------------------------------------------------- panel
 
+  var panelNode = null; // the node the panel shows, for the live refresh
+
   function showPanel(node) {
+    panelNode = node;
     var id = node.data("deviceId");
     document.getElementById("topo-panel-name").textContent = node.data("label");
     document.getElementById("topo-panel-type").textContent = node.data("type") || "—";
@@ -442,7 +470,10 @@
     panel.hidden = false;
   }
 
-  function hidePanel() { panel.hidden = true; }
+  function hidePanel() {
+    panelNode = null;
+    panel.hidden = true;
+  }
 
   // ---------------------------------------------------- legend and zoom
 
@@ -590,6 +621,101 @@
       onError: function (err) { setStatus("Search failed: " + err.message, true); }
     });
   }
+
+  // ------------------------------------------------------------ live update
+
+  // Bring the drawn graph in line with a freshly fetched one without redrawing it.
+  // Returns true when a device or link was added or removed.
+  function applyGraph(graph) {
+    var want = {};
+    var wanted = [];
+    (graph.nodes || []).forEach(function (n) {
+      if (!isId(n.id) || want[n.id]) { return; }
+      want[n.id] = true;
+      wanted.push(n);
+    });
+    var changed = false;
+    var added = cy.collection();
+    cy.batch(function () {
+      cy.nodes().forEach(function (node) {
+        if (!want[node.data("deviceId")]) {
+          node.remove();
+          changed = true;
+        }
+      });
+      wanted.forEach(function (n) {
+        var el = nodeElement(n);
+        var node = cy.getElementById(el.data.id);
+        if (node.empty()) {
+          added = added.union(cy.add(el));
+          changed = true;
+          return;
+        }
+        // Everything but where it is: a drag in this tab (or its unsaved position) wins.
+        delete el.data.saved;
+        node.data(el.data);
+        node.toggleClass("offline", el.classes === "offline"); // not lbl-alt or pulse
+      });
+      var edges = {};
+      edgeElements(graph, want).forEach(function (el) { edges[el.data.id] = el; });
+      cy.edges().forEach(function (edge) {
+        if (!edges[edge.id()]) {
+          edge.remove();
+          changed = true;
+        }
+      });
+      Object.keys(edges).forEach(function (id) {
+        var edge = cy.getElementById(id);
+        if (edge.empty()) {
+          cy.add(edges[id]);
+          changed = true;
+        } else {
+          edge.data("kind", edges[id].data.kind);
+        }
+      });
+    });
+    var fresh = added.filter(function (n) { return !n.data("saved"); });
+    if (fresh.nonempty()) {
+      layoutUnpositioned(graph, fresh);
+      staggerLabels();
+    }
+    renderPlaceLegend(graph);
+    if (panelNode) {
+      if (panelNode.removed()) { hidePanel(); } else if (!panel.hidden) { showPanel(panelNode); }
+    }
+    updateButtons();
+    return changed;
+  }
+
+  var liveWanted = false;   // a refresh was asked for while one could not run
+  var liveRunning = false;
+
+  function refreshLive() {
+    if (!cy) { return; }
+    if (writing || liveRunning) {
+      liveWanted = true;
+      return;
+    }
+    liveWanted = false;
+    liveRunning = true;
+    var seen = writes;
+    fetchGraph().then(function (graph) {
+      if (seen !== writes || writing) {
+        liveWanted = true; // a write of ours may be missing from this graph: ask again
+        return;
+      }
+      if (applyGraph(graph)) {
+        setStatus(cy.nodes().length + " devices, " + cy.edges().length + " links.");
+      }
+    }).catch(function () {
+      // The next event, or a reload, brings it up to date; nothing to tell the user.
+    }).then(function () {
+      liveRunning = false;
+      if (liveWanted && !writing) { refreshLive(); }
+    });
+  }
+
+  document.addEventListener("atlas:topology", refreshLive);
 
   // --------------------------------------------------------------- init
 

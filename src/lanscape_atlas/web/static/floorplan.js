@@ -41,6 +41,14 @@
  * and shape edits are never pending together: while either is unsaved the other mode's
  * button is disabled, so "Save changes" posts one or the other.
  *
+ * Live updates: atlas-live.js dispatches `atlas:floorplan` on <body> when the server says
+ * something changed. If nothing is pending (Place mode, no unsaved edit, no drag or
+ * keyboard placement under way) the page fetches its own embedded data again and, when
+ * the rooms or devices differ from what it shows, redraws the markers and the tray. When
+ * something is pending it waits and tries again every two seconds; edits are never
+ * replaced. The drawing's shapes and the plan itself are not refreshed (a save of shapes
+ * made against an older drawing is still caught by its 409).
+ *
  * LanscapeFP.page.revealDevice / revealRoom / clearFound are what the search box
  * (floorplan-search.js) calls when a result is picked: they move the view, select or
  * pulse a marker, and highlight the room and the tray entry.
@@ -144,14 +152,19 @@
     order.push(dev.id);
   }
 
-  function load() {
-    (DATA.rooms || []).forEach(function (r) {
+  // Fill rooms and devices from page data (the embedded JSON, or a fresh copy of it).
+  function load(data) {
+    rooms = [];
+    roomById = {};
+    devices = {};
+    order = [];
+    (data.rooms || []).forEach(function (r) {
       rooms.push(r);
       roomById[r.id] = r;
     });
-    (DATA.placed || []).forEach(function (d) { addDevice(d, { x: d.x, y: d.y }); });
-    (DATA.roaming || []).forEach(function (d) { addDevice(d, { roaming: true }); });
-    (DATA.unplaced || []).forEach(function (d) { addDevice(d, {}); });
+    (data.placed || []).forEach(function (d) { addDevice(d, { x: d.x, y: d.y }); });
+    (data.roaming || []).forEach(function (d) { addDevice(d, { roaming: true }); });
+    (data.unplaced || []).forEach(function (d) { addDevice(d, {}); });
     order.sort(function (a, b) { return a - b; });
   }
 
@@ -1235,6 +1248,82 @@
       .catch(function () { return null; });
   }
 
+  // ------------------------------------------------------------- live update
+
+  var LIVE_RETRY_MS = 2000;
+  var liveSig = "";      // what the page shows, as JSON: a refresh that changes nothing draws nothing
+  var liveRunning = false;
+  var liveAgain = false; // another event came in during a fetch
+  var liveTimer = null;
+
+  function liveSignature(d) {
+    return JSON.stringify([d.rooms || [], d.placed || [], d.roaming || [], d.unplaced || []]);
+  }
+
+  // Nothing of the user's is in progress: no mode, no unsaved edit, no drag, no carry.
+  function liveIdle() {
+    return mode === "place" && !unsaved() && stopTracking === null && carry === null;
+  }
+
+  function liveLater() {
+    if (liveTimer === null) {
+      liveTimer = setTimeout(function () {
+        liveTimer = null;
+        refreshLive();
+      }, LIVE_RETRY_MS);
+    }
+  }
+
+  // The selector of the marker, tray entry or roaming box that has focus, if any: a redraw
+  // replaces them, and a keyboard user should not be thrown back to the top of the page.
+  function focusedSelector() {
+    var a = document.activeElement;
+    var m = a && a.closest ? a.closest("[data-device-id], [data-tray-device]") : null;
+    var attr = a && a.getAttribute ? "data-roaming-for" : "";
+    var id = attr && a.getAttribute(attr);
+    if (id === null || id === "" || id === undefined) {
+      attr = m && m.hasAttribute("data-device-id") ? "data-device-id" : "data-tray-device";
+      id = m ? m.getAttribute(attr) : null;
+    }
+    return id !== null && /^\d+$/.test(id) ? "[" + attr + '="' + id + '"]' : null;
+  }
+
+  function applyLive(cur) {
+    var sig = liveSignature(cur);
+    if (sig === liveSig) { return; }
+    liveSig = sig;
+    var focus = focusedSelector();
+    load(cur);
+    if (selected !== null && !devices[selected]) { selected = null; }
+    render();
+    var el = focus ? app.querySelector(focus) : null;
+    if (el) { el.focus({ preventScroll: true }); }
+  }
+
+  function refreshLive() {
+    if (liveRunning) {
+      liveAgain = true;
+      return;
+    }
+    if (!liveIdle()) {
+      liveLater();
+      return;
+    }
+    liveRunning = true;
+    fetchCurrent().then(function (cur) {
+      liveRunning = false;
+      if (cur && Array.isArray(cur.rooms) && Array.isArray(cur.placed)) {
+        if (liveIdle()) { applyLive(cur); } else { liveLater(); } // an edit began meanwhile
+      }
+      if (liveAgain) {
+        liveAgain = false;
+        refreshLive();
+      }
+    });
+  }
+
+  document.addEventListener("atlas:floorplan", refreshLive);
+
   // The conflict banner: a message, an optional list, and one button per choice. A 409
   // writes nothing and keeps every pending edit on the page until the user picks.
   function showConflict(message, items, choices) {
@@ -1554,7 +1643,8 @@
     });
   }
 
-  load();
+  load(DATA);
+  liveSig = liveSignature(DATA);
   draw = makeDraw();
   wire();
   render();

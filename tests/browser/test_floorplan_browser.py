@@ -92,7 +92,7 @@ def test_offline_marker_and_markup_room_name_render_safely(
     db = tmp_path / "live.db"
     dev = _add_device(db, "Sleeper", online=0)
     assert _place(base, dev, _room_id(db), 0.3, 0.3) == 200
-    poly = [[0.6, 0.6], [0.9, 0.6], [0.9, 0.9], [0.6, 0.9]]
+    poly = [[0.4, 0.4], [0.9, 0.6], [0.9, 0.9], [0.6, 0.9]]
     resp = _api(
         base,
         "POST",
@@ -152,3 +152,80 @@ def test_roaming_tray_stamp_and_checkbox_gating(
     assert box.is_enabled()
     page.click("#mode-layout")
     assert page.locator(f"[data-tray-device='{dev}'] input[data-roaming-for]").is_disabled()
+
+
+# ------------------------------------------------------------ live updates
+
+
+def _set_online(db_path: Path, device_id: int, online: int) -> None:
+    conn = sqlite3.connect(db_path, timeout=5.0)
+    try:
+        with conn:
+            conn.execute("UPDATE device SET online = ? WHERE id = ?", (online, device_id))
+    finally:
+        conn.close()
+
+
+def _marker(page: Any, device_id: int) -> Any:
+    return page.locator(f"[data-device-id='{device_id}']")
+
+
+def test_live_markers_follow_other_changes_without_a_reload(
+    page: Any, synthetic_plan_and_room: str, tmp_path: Path
+) -> None:
+    base = synthetic_plan_and_room
+    db = tmp_path / "live.db"
+    first, second = _add_device(db, "Lamp"), _add_device(db, "Speaker")
+    room = _room_id(db)
+    assert _place(base, first, room, 0.3, 0.3) == 200
+    page.goto(f"{base}/floorplan")
+    page.evaluate("window.__same_page = true")
+    assert _marker(page, first).count() == 1 and _marker(page, second).count() == 0
+    page.focus(f"[data-tray-device='{second}']")
+
+    _set_online(db, first, 0)  # the presence flip is read with the placement below
+    assert _place(base, second, room, 0.4, 0.4) == 200
+    page.wait_for_selector(f"[data-device-id='{second}']")
+    assert "offline" in (_marker(page, first).get_attribute("class") or "")
+    assert page.evaluate("window.__same_page") is True
+    assert page.locator(f"[data-tray-device='{second}']").count() == 0  # left the tray
+    assert page.locator("#fp-status").inner_text() == ""
+
+
+def test_live_refresh_leaves_unsaved_edits_alone(
+    page: Any, synthetic_plan_and_room: str, tmp_path: Path
+) -> None:
+    base = synthetic_plan_and_room
+    db = tmp_path / "live.db"
+    mine, theirs = _add_device(db, "Mine"), _add_device(db, "Theirs")
+    room = _room_id(db)
+    page.goto(f"{base}/floorplan")
+    tray = page.locator(f"[data-tray-device='{mine}']")
+    tray.scroll_into_view_if_needed()
+    drag_to_room_centre(page, tray)
+    assert "dirty" in (_marker(page, mine).get_attribute("class") or "")
+
+    assert _place(base, theirs, room, 0.4, 0.4) == 200
+    page.wait_for_timeout(1500)  # well past the debounce and one retry
+    assert _marker(page, theirs).count() == 0  # not drawn over the user's edit
+    assert "dirty" in (_marker(page, mine).get_attribute("class") or "")
+    assert "1 unsaved change" in page.locator("#fp-status").inner_text()
+
+    page.click("#save-changes")
+    page.wait_for_selector(".flash")
+    assert _marker(page, mine).count() == 1 and _marker(page, theirs).count() == 1
+
+
+def test_live_refresh_waits_for_place_mode(
+    page: Any, synthetic_plan_and_room: str, tmp_path: Path
+) -> None:
+    base = synthetic_plan_and_room
+    db = tmp_path / "live.db"
+    dev = _add_device(db, "Lamp")
+    page.goto(f"{base}/floorplan")
+    page.click("#mode-layout")
+    assert _place(base, dev, _room_id(db), 0.3, 0.3) == 200
+    page.wait_for_timeout(1500)
+    assert _marker(page, dev).count() == 0  # drawing a room: the plan is not redrawn
+    page.click("#mode-layout")  # back to placing
+    page.wait_for_selector(f"[data-device-id='{dev}']", timeout=5000)

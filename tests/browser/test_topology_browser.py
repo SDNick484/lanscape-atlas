@@ -14,6 +14,7 @@ import pytest
 
 from conftest import FixedClock
 from lanscape_atlas.config import Settings
+from lanscape_atlas.events import EVENT_OFFLINE, EVENT_ONLINE, Event
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.service import Service
 from lanscape_atlas.web.app import create_app
@@ -47,7 +48,15 @@ def world(tmp_path: Any, clock: FixedClock) -> Iterator[World]:
         port = s.getsockname()[1]
     settings = Settings(data_dir=tmp_path, allowed_hosts=(f"127.0.0.1:{port}",))
     app = create_app(settings, conn=conn, clock=clock, start_background=False)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            log_level="warning",
+            timeout_graceful_shutdown=1,  # an open /events stream must not hold the stop
+        )
+    )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     for _ in range(100):
@@ -426,3 +435,72 @@ def test_shift_click_on_a_result_adds_it(page: Any, world: World) -> None:
     page.wait_for_selector(f"#topo-search-list [data-device-id='{world.in_b}']")
     page.locator(f"#topo-search-list [data-device-id='{world.in_b}']").click(modifiers=["Shift"])
     assert _selected_ids(page) == sorted([world.in_a, world.in_b])
+
+
+# ------------------------------------------------------------ live updates
+
+CY = "window.atlasCy"
+
+
+def _node(device_id: int) -> str:
+    return f"{CY}.getElementById('d{device_id}')"
+
+
+def test_live_presence_change_updates_the_node_in_place(page: Any, world: World) -> None:
+    errors = _open(page, world.base)
+    page.evaluate(f"{_node(world.in_b)}.select()")
+    page.evaluate(f"{CY}.zoom(0.8)")
+    before = page.evaluate(f"{_node(world.in_a)}.position()")
+    online = bool(page.evaluate(f"{_node(world.in_a)}.data('online')"))
+    with world.svc.lock:
+        world.svc.conn.execute(
+            "UPDATE device SET online = ? WHERE id = ?", (not online, world.in_a)
+        )
+        world.svc.conn.commit()
+    world.svc.events.publish(Event(EVENT_OFFLINE if online else EVENT_ONLINE, {"device_id": 1}))
+    page.wait_for_function(f"{_node(world.in_a)}.data('online') === {str(not online).lower()}")
+    assert page.evaluate(f"{_node(world.in_a)}.hasClass('offline')") == online
+    # What the user arranged stays: position, selection, zoom.
+    assert page.evaluate(f"{_node(world.in_a)}.position()") == before
+    assert page.evaluate(f"{_node(world.in_b)}.selected()") is True
+    assert abs(_zoom(page) - 0.8) < 1e-6
+    assert not errors
+
+
+def test_live_new_device_link_and_forgotten_device(page: Any, world: World) -> None:
+    errors = _open(page, world.base)
+    nodes = int(page.evaluate(f"{CY}.nodes().length"))
+    edges = int(page.evaluate(f"{CY}.edges().length"))
+    page.evaluate(f"{_node(world.in_b)}.select()")
+
+    hub, _ = world.svc.create_placeholder_device("user", "Garage switch", "switch")
+    page.wait_for_function(f"{CY}.nodes().length === {nodes + 1}")
+    placed = page.evaluate(f"{_node(hub)}.position()")
+    assert all(isinstance(v, (int, float)) and abs(v) < 1e6 for v in placed.values())
+    assert page.evaluate(f"{_node(hub)}.data('label')") == "Garage switch"
+
+    world.svc.add_link("user", hub, world.in_a, "wired")
+    manual = f"{CY}.edges().filter(e => e.data('manual') === true).length"
+    page.wait_for_function(f"{manual} === 1")  # (a switch also hides its client's derived edge)
+    assert page.evaluate(f"{_node(world.in_b)}.selected()") is True
+    assert page.evaluate(f"{_node(hub)}.position()") == placed  # not laid out again
+
+    link_id = int(world.svc.conn.execute("SELECT id FROM link").fetchone()[0])
+    world.svc.remove_link("user", link_id)
+    page.wait_for_function(f"{manual} === 0")
+    world.svc.forget_device("user", hub)
+    page.wait_for_function(f"{CY}.nodes().length === {nodes}")
+    assert page.evaluate(f"{CY}.edges().length") == edges
+    assert "devices" in page.inner_text("#topo-status")
+    assert not errors
+
+
+def test_live_refresh_does_not_drop_a_device_being_added(page: Any, world: World) -> None:
+    errors = _open(page, world.base)
+    nodes = int(page.evaluate(f"{CY}.nodes().length"))
+    page.fill("#topo-name", "Hallway hub")
+    page.click("#topo-add button[type=submit]")
+    page.wait_for_function(f"{CY}.nodes().length === {nodes + 1}")
+    page.wait_for_timeout(1000)  # the event for that very write has come and gone
+    assert page.evaluate(f"{CY}.nodes().length") == nodes + 1
+    assert not errors

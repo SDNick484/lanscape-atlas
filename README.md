@@ -51,6 +51,42 @@ ranges, not a real network.
 - **Notifications** to a webhook or an ntfy topic when a never-seen device joins, and
   optionally when chosen devices go offline or come back. See
   [Notifications](#notifications).
+- **Live updates**: open pages refresh when something changes instead of waiting for a
+  poll. See [Live updates](#live-updates).
+
+## Live updates
+
+The Devices, Find, Topology and Floor plan pages open one server-sent-events stream to
+`GET /events` and fetch again what they already show when the server says something
+changed. The stream carries only a name (`devices`, `topology`, `floorplan` or `find`)
+and a number, never a device, address or room, so it exposes nothing a page does not
+already show.
+
+- **Devices and Find** reload their table (the Devices page keeps its filter, sort and
+  page). A burst of changes, such as a scan finding a dozen devices, causes one reload. They also poll
+  every 60 seconds, which keeps relative times ("last seen") moving and covers a stream
+  that is down.
+- **Topology** updates each device's online state, name, type and room, adds devices that
+  appeared (laid out below the existing ones), removes forgotten ones and redraws links.
+  Positions, the selection, the zoom and the open panel are left alone.
+- **Floor plan** redraws markers and the device tray, but never over your work: nothing
+  happens while you have unsaved edits, are dragging or placing a device from the keyboard,
+  or are in Layout, Scale or Draw mode; the page catches up within two seconds of you
+  finishing. The drawing's walls and doors and the plan image itself are not refreshed.
+- A new device, an online or offline change and every committed change (a rename, a
+  placement, a link, an undo, a Bluetooth claim) publish an event. Observation timestamps
+  and other bookkeeping do not.
+- After the stream drops and reconnects, every page refreshes once, since an event may
+  have been missed. If the browser cannot connect at all (a proxy that blocks
+  `text/event-stream`, say) the pages still work and fall back to the 60 second poll.
+
+`/events` is subject to the same `allowed_hosts` check as every page, needs no token, and
+answers `503` with `Retry-After` beyond 64 open streams. A comment is sent every 15 seconds
+so idle connections are not dropped. The response carries `X-Accel-Buffering: no` and
+`Cache-Control: no-cache, no-transform`; behind nginx that is enough, behind another proxy
+turn response buffering off for `/events`. Stopping the service while a page is open
+takes about three seconds, and logs one uvicorn line, "Cancel 1 running task(s), timeout
+graceful shutdown exceeded", for each open page; that is the stream ending, not a fault.
 
 ## Forgetting a device
 

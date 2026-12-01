@@ -9,10 +9,11 @@
   <script src="{{ root }}/static/theme.js"></script>
   <link rel="stylesheet" href="{{ root }}/static/app.css">
   <script src="{{ root }}/static/htmx.min.js" defer></script>
+  <script src="{{ root }}/static/atlas-live.js" defer></script>
   <link rel="manifest" href="{{ root }}/static/manifest.webmanifest">
   <link rel="apple-touch-icon" href="{{ root }}/static/icon-180.png">
 </head>
-<body hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'>
+<body data-events="{{ root }}/events" hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'>
   <header class="top">
     <a class="brand" href="{{ root }}/">lanscape-atlas</a>
     <nav>

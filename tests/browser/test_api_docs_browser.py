@@ -29,7 +29,15 @@ def _serve(tmp_path: Any, token: str | None) -> Iterator[Served]:
         port = s.getsockname()[1]
     settings = Settings(data_dir=tmp_path, api_token=token, allowed_hosts=(f"127.0.0.1:{port}",))
     app = create_app(settings, start_background=False)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            log_level="warning",
+            timeout_graceful_shutdown=1,  # an open /events stream must not hold the stop
+        )
+    )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     for _ in range(100):
