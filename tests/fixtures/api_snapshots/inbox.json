@@ -1,0 +1,797 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "id": 1,
+      "name": "Thermostat",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.80",
+      "macs": [
+        "00:00:5e:00:53:80"
+      ],
+      "vendor": "ICANN IANA",
+      "place": "Office",
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "2.4",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:08:38Z",
+      "trust": "new"
+    },
+    {
+      "id": 2,
+      "name": "Hue-Bridge",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.85",
+      "macs": [
+        "00:00:5e:00:53:85"
+      ],
+      "vendor": "ICANN IANA",
+      "place": "Office",
+      "ap_node": "00:00:5e:00:53:01",
+      "band": null,
+      "service_count": 2,
+      "last_seen": "2026-01-01T00:08:32Z",
+      "trust": "new"
+    },
+    {
+      "id": 3,
+      "name": "Living-Room-TV",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.20",
+      "macs": [
+        "00:00:5e:00:53:20"
+      ],
+      "vendor": "ICANN IANA",
+      "place": "Hall",
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "5",
+      "service_count": 2,
+      "last_seen": "2026-01-01T00:02:48Z",
+      "trust": "new"
+    },
+    {
+      "id": 4,
+      "name": "esphome-bedroom-fan",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.62",
+      "macs": [
+        "00:00:5e:00:53:62"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "2.4",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:07:31Z",
+      "trust": "new"
+    },
+    {
+      "id": 5,
+      "name": "esphome-water-sensor",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.63",
+      "macs": [
+        "00:00:5e:00:53:63"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "2.4",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:07:13Z",
+      "trust": "new"
+    },
+    {
+      "id": 6,
+      "name": "Bedroom-TV",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.21",
+      "macs": [
+        "00:00:5e:00:53:21"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "5",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:05:45Z",
+      "trust": "new"
+    },
+    {
+      "id": 7,
+      "name": "phone-b",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.41",
+      "macs": [
+        "02:00:5e:00:53:41"
+      ],
+      "vendor": null,
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "5",
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:02:45Z",
+      "trust": "new"
+    },
+    {
+      "id": 8,
+      "name": "e-reader",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.88",
+      "macs": [
+        "00:00:5e:00:53:88"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "2.4",
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:06:17Z",
+      "trust": "new"
+    },
+    {
+      "id": 9,
+      "name": "cam-nursery",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.73",
+      "macs": [
+        "00:00:5e:00:53:73"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "2.4",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:05:19Z",
+      "trust": "new"
+    },
+    {
+      "id": 10,
+      "name": "smart-plug-2",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.83",
+      "macs": [
+        "00:00:5e:00:53:83"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "2.4",
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:01:56Z",
+      "trust": "new"
+    },
+    {
+      "id": 11,
+      "name": "cam-front-door",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.70",
+      "macs": [
+        "00:00:5e:00:53:70"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "2.4",
+      "service_count": 2,
+      "last_seen": "2026-01-01T00:09:02Z",
+      "trust": "new"
+    },
+    {
+      "id": 12,
+      "name": "esphome-garage-door",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.60",
+      "macs": [
+        "00:00:5e:00:53:60"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "2.4",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:09:42Z",
+      "trust": "new"
+    },
+    {
+      "id": 13,
+      "name": "nas-01",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.10",
+      "macs": [
+        "00:00:5e:00:53:10"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": null,
+      "service_count": 4,
+      "last_seen": "2026-01-01T00:07:57Z",
+      "trust": "new"
+    },
+    {
+      "id": 14,
+      "name": "Label-Printer",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.31",
+      "macs": [
+        "00:00:5e:00:53:31"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "2.4",
+      "service_count": 2,
+      "last_seen": "2026-01-01T00:04:20Z",
+      "trust": "new"
+    },
+    {
+      "id": 15,
+      "name": "phone-d",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.43",
+      "macs": [
+        "02:00:5e:00:53:43"
+      ],
+      "vendor": null,
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "2.4",
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:08:58Z",
+      "trust": "new"
+    },
+    {
+      "id": 16,
+      "name": "game-console",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.23",
+      "macs": [
+        "00:00:5e:00:53:23"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": null,
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:06:12Z",
+      "trust": "new"
+    },
+    {
+      "id": 17,
+      "name": "Kitchen-Speaker",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.24",
+      "macs": [
+        "00:00:5e:00:53:24"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "2.4",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:08:46Z",
+      "trust": "new"
+    },
+    {
+      "id": 18,
+      "name": "Office-Laptop",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.52",
+      "macs": [
+        "00:00:5e:00:53:52"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": null,
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:08:05Z",
+      "trust": "new"
+    },
+    {
+      "id": 19,
+      "name": "cam-backyard",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.72",
+      "macs": [
+        "00:00:5e:00:53:72"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "5",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:06:37Z",
+      "trust": "new"
+    },
+    {
+      "id": 20,
+      "name": "ICANN IANA .1",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.1",
+      "macs": [
+        "00:00:5e:00:53:01"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": null,
+      "band": null,
+      "service_count": 3,
+      "last_seen": "2026-01-01T00:04:37Z",
+      "trust": "new"
+    },
+    {
+      "id": 21,
+      "name": "phone-c",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.42",
+      "macs": [
+        "02:00:5e:00:53:42"
+      ],
+      "vendor": null,
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "6",
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:07:01Z",
+      "trust": "new"
+    },
+    {
+      "id": 22,
+      "name": "pve-host",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.11",
+      "macs": [
+        "00:00:5e:00:53:11"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": null,
+      "service_count": 3,
+      "last_seen": "2026-01-01T00:06:46Z",
+      "trust": "new"
+    },
+    {
+      "id": 23,
+      "name": "doorbell",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.84",
+      "macs": [
+        "00:00:5e:00:53:84"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "5",
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:03:23Z",
+      "trust": "new"
+    },
+    {
+      "id": 24,
+      "name": "homeassistant",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.13",
+      "macs": [
+        "00:00:5e:00:53:13"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": null,
+      "service_count": 2,
+      "last_seen": "2026-01-01T00:08:48Z",
+      "trust": "new"
+    },
+    {
+      "id": 25,
+      "name": "pihole-dns",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.14",
+      "macs": [
+        "00:00:5e:00:53:14"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": null,
+      "service_count": 2,
+      "last_seen": "2026-01-01T00:09:24Z",
+      "trust": "new"
+    },
+    {
+      "id": 26,
+      "name": "arcade-cabinet",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.86",
+      "macs": [
+        "00:00:5e:00:53:86"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": null,
+      "service_count": 2,
+      "last_seen": "2026-01-01T00:04:30Z",
+      "trust": "new"
+    },
+    {
+      "id": 27,
+      "name": "Office-Speaker",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.25",
+      "macs": [
+        "00:00:5e:00:53:25"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "2.4",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:07:43Z",
+      "trust": "new"
+    },
+    {
+      "id": 28,
+      "name": "Streaming-Box",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.22",
+      "macs": [
+        "00:00:5e:00:53:22"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": null,
+      "service_count": 3,
+      "last_seen": "2026-01-01T00:07:29Z",
+      "trust": "new"
+    },
+    {
+      "id": 29,
+      "name": "fpga-console",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.87",
+      "macs": [
+        "00:00:5e:00:53:87"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": null,
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:05:39Z",
+      "trust": "new"
+    },
+    {
+      "id": 30,
+      "name": "Office-Printer",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.30",
+      "macs": [
+        "00:00:5e:00:53:30"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": null,
+      "service_count": 3,
+      "last_seen": "2026-01-01T00:08:32Z",
+      "trust": "new"
+    },
+    {
+      "id": 31,
+      "name": "omv-storage",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.12",
+      "macs": [
+        "00:00:5e:00:53:12"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": null,
+      "service_count": 3,
+      "last_seen": "2026-01-01T00:06:06Z",
+      "trust": "new"
+    },
+    {
+      "id": 32,
+      "name": "Office-Laptop",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.53",
+      "macs": [
+        "00:00:5e:00:53:53"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "6",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:07:40Z",
+      "trust": "new"
+    },
+    {
+      "id": 33,
+      "name": "mesh-node-upstairs",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.2",
+      "macs": [
+        "00:00:5e:00:53:02"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": null,
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:08:59Z",
+      "trust": "new"
+    },
+    {
+      "id": 34,
+      "name": "smart-plug-1",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.82",
+      "macs": [
+        "00:00:5e:00:53:82"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "2.4",
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:06:06Z",
+      "trust": "new"
+    },
+    {
+      "id": 35,
+      "name": "cam-driveway",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.71",
+      "macs": [
+        "00:00:5e:00:53:71"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": null,
+      "service_count": 3,
+      "last_seen": "2026-01-01T00:09:33Z",
+      "trust": "new"
+    },
+    {
+      "id": 36,
+      "name": "esphome-greenhouse",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.65",
+      "macs": [
+        "00:00:5e:00:53:65"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "2.4",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:06:04Z",
+      "trust": "new"
+    },
+    {
+      "id": 37,
+      "name": "esphome-porch-light",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.61",
+      "macs": [
+        "00:00:5e:00:53:61"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "2.4",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:09:45Z",
+      "trust": "new"
+    },
+    {
+      "id": 38,
+      "name": "Phone-A",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.40",
+      "macs": [
+        "02:00:5e:00:53:40"
+      ],
+      "vendor": null,
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "5",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:04:47Z",
+      "trust": "new"
+    },
+    {
+      "id": 39,
+      "name": "robot-vacuum",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.81",
+      "macs": [
+        "00:00:5e:00:53:81"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "2.4",
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:08:54Z",
+      "trust": "new"
+    },
+    {
+      "id": 40,
+      "name": "Work-Laptop",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.50",
+      "macs": [
+        "00:00:5e:00:53:50"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "6",
+      "service_count": 2,
+      "last_seen": "2026-01-01T00:08:16Z",
+      "trust": "new"
+    },
+    {
+      "id": 41,
+      "name": "esphome-desk-lamp",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.64",
+      "macs": [
+        "00:00:5e:00:53:64"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "2.4",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:09:43Z",
+      "trust": "new"
+    },
+    {
+      "id": 42,
+      "name": "guest-tablet",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.45",
+      "macs": [
+        "02:00:5e:00:53:45"
+      ],
+      "vendor": null,
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": "5",
+      "service_count": 0,
+      "last_seen": "2026-01-01T00:09:07Z",
+      "trust": "new"
+    },
+    {
+      "id": 43,
+      "name": "family-desktop",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.51",
+      "macs": [
+        "00:00:5e:00:53:51"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:01",
+      "band": null,
+      "service_count": 2,
+      "last_seen": "2026-01-01T00:07:50Z",
+      "trust": "new"
+    },
+    {
+      "id": 44,
+      "name": "Kids-Tablet",
+      "type": null,
+      "icon": null,
+      "online": true,
+      "ipv4": "192.0.2.44",
+      "macs": [
+        "00:00:5e:00:53:44"
+      ],
+      "vendor": "ICANN IANA",
+      "place": null,
+      "ap_node": "00:00:5e:00:53:02",
+      "band": "5",
+      "service_count": 1,
+      "last_seen": "2026-01-01T00:08:11Z",
+      "trust": "new"
+    }
+  ]
+}

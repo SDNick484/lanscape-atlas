@@ -1,0 +1,17 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "id": 54,
+      "device_id": 1,
+      "port": 80,
+      "proto": "tcp",
+      "name": "http",
+      "product": null,
+      "version": null,
+      "source": "mdns",
+      "first_seen": "2026-01-01T00:08:38Z",
+      "last_seen": "2026-01-01T00:08:38Z"
+    }
+  ]
+}

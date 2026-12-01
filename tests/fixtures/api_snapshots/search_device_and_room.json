@@ -1,0 +1,130 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "kind": "device",
+      "device_id": 18,
+      "name": "Office-Laptop",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 32,
+      "name": "Office-Laptop",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 30,
+      "name": "Office-Printer",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 27,
+      "name": "Office-Speaker",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 31,
+      "name": "omv-storage",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 6,
+      "name": "Bedroom-TV",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 11,
+      "name": "cam-front-door",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 23,
+      "name": "doorbell",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 4,
+      "name": "esphome-bedroom-fan",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 41,
+      "name": "esphome-desk-lamp",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 12,
+      "name": "esphome-garage-door",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 36,
+      "name": "esphome-greenhouse",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 37,
+      "name": "esphome-porch-light",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 5,
+      "name": "esphome-water-sensor",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 43,
+      "name": "family-desktop",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 29,
+      "name": "fpga-console",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 16,
+      "name": "game-console",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 24,
+      "name": "homeassistant",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 3,
+      "name": "Living-Room-TV",
+      "type": null
+    },
+    {
+      "kind": "device",
+      "device_id": 33,
+      "name": "mesh-node-upstairs",
+      "type": null
+    },
+    {
+      "kind": "room",
+      "place_id": 1,
+      "name": "Office"
+    }
+  ]
+}

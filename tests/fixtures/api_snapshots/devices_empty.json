@@ -1,0 +1,10 @@
+{
+  "status": 200,
+  "body": {
+    "items": [],
+    "total": 0,
+    "limit": 100,
+    "offset": 0,
+    "next_offset": null
+  }
+}

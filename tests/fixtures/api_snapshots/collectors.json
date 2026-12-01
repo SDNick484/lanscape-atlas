@@ -1,0 +1,21 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "name": "arp",
+      "last_ok": "2026-01-01T00:00:00Z",
+      "last_error": null,
+      "last_error_at": null,
+      "consecutive_failures": 0,
+      "next_run_at": "2026-01-01T00:05:00Z"
+    },
+    {
+      "name": "router",
+      "last_ok": null,
+      "last_error": "timed out",
+      "last_error_at": "2026-01-01T00:00:00Z",
+      "consecutive_failures": 3,
+      "next_run_at": "2026-01-01T00:10:00Z"
+    }
+  ]
+}

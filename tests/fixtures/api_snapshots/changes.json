@@ -1,0 +1,71 @@
+{
+  "status": 200,
+  "body": {
+    "items": [
+      {
+        "id": 67,
+        "batch_id": 15,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "ble_scanner",
+        "entity_id": 1,
+        "field": "device_id",
+        "old_value": null,
+        "new_value": 1
+      },
+      {
+        "id": 66,
+        "batch_id": 14,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "ble_hidden",
+        "entity_id": 1,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "digest": "82fcf05d9c19e93abc9c7ce7646b2e53beda2ab5cf7de61b0d15e5e9fd9bbe1b",
+          "hidden_at": "2026-01-01T00:00:00Z",
+          "id": 1,
+          "label": "Neighbour tag"
+        }
+      },
+      {
+        "id": 65,
+        "batch_id": 13,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "ble_identity",
+        "entity_id": 2,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "created_at": "2026-01-01T00:00:00Z",
+          "device_id": 7,
+          "id": 2,
+          "kind": "address",
+          "value": "00:00:5e:00:53:07"
+        }
+      },
+      {
+        "id": 64,
+        "batch_id": 12,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "ble_identity",
+        "entity_id": 1,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "created_at": "2026-01-01T00:00:00Z",
+          "device_id": 6,
+          "id": 1,
+          "kind": "address",
+          "value": "00:00:5e:00:53:01"
+        }
+      }
+    ],
+    "total": 67,
+    "limit": 4,
+    "next_before": 64
+  }
+}

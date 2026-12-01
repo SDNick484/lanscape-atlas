@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import sqlite3
 import threading
 import time
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +19,18 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from conftest import FixedClock
+from helpers.plan import SQ_POINTS
+from lanscape_atlas.bluetooth.aggregator import BLE_MINUTE_FMT, MinuteRow
+from lanscape_atlas.bluetooth.match import Identity
 from lanscape_atlas.config import Settings
 from lanscape_atlas.observation import Observation
+from lanscape_atlas.service import NewShape, Placement, Service
 from lanscape_atlas.service import queries as q
 from lanscape_atlas.web.app import create_app
+from test_ble_api import ADDR as BLE_ADDR
+from test_ble_api import SCANNER as BLE_SCANNER
+from test_ble_api import StubRuntime
+from test_ble_api import candidate as ble_candidate
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fake_house.json"
 TOKEN = "test-api-token-123"
@@ -1036,3 +1046,263 @@ def test_changes_list_pages_by_cursor(client: TestClient) -> None:
     mine = client.get("/api/v1/changes", params={"actor": "user", "limit": 2}).json()
     assert mine["total"] == 5 and mine["next_before"] == mine["items"][-1]["id"]
     assert client.get("/api/v1/changes", params={"before": 0}).status_code == 422
+
+
+# ------------------------------------------------------- wire snapshots
+#
+# The JSON on the wire is a contract. Each endpoint's response is stored under
+# tests/fixtures/api_snapshots/ (key order and number formatting included) and compared
+# exactly. Regenerate them deliberately with ``UPDATE_API_SNAPSHOTS=1 pytest tests/test_api.py``
+# and read the diff: a snapshot should change only when the API is meant to.
+
+SNAPSHOTS = Path(__file__).parent / "fixtures" / "api_snapshots"
+HIDDEN_ADDR = "00:00:5e:00:53:09"
+
+
+def _assert_snapshot(name: str, r: Any) -> None:
+    """``r`` equals the stored status and body; the file is rewritten under UPDATE_API_SNAPSHOTS."""
+    doc = {"status": r.status_code, "body": r.json()}
+    text = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+    path = SNAPSHOTS / f"{name}.json"
+    if os.environ.get("UPDATE_API_SNAPSHOTS"):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+    assert path.read_text() == text, f"{name}: the wire format changed"
+
+
+def _build_world(app: FastAPI, clock: FixedClock, db: sqlite3.Connection) -> None:
+    """The fake house plus a plan, rooms, placements, shapes, links, Bluetooth and collector rows.
+
+    Together they put every response shape on the wire: placed, roaming and unplaced devices
+    with and without ``heard``, claimed Bluetooth devices with and without a sighting, derived
+    ``ap-N`` edges and manual links, hidden and linked scanners.
+    """
+    svc: Service = app.state.service
+    ids = [int(r[0]) for r in db.execute("SELECT id FROM device ORDER BY id")]
+    svc.set_floor_plan("user", width=1600, height=1200, sha256="a" * 64, file_name="plan.png")
+    svc.save_room("user", "Office", SQ_POINTS)
+    svc.save_room("user", "Hall", [[0.6, 0.1], [0.9, 0.1], [0.9, 0.5], [0.6, 0.5]])
+    office, hall = (int(r[0]) for r in db.execute("SELECT id FROM place ORDER BY id"))
+    svc.place_devices(
+        "user",
+        [
+            Placement(ids[0], office, 0.2, 0.3, False),
+            Placement(ids[1], office, None, None, True),
+            Placement(ids[2], hall, None, None, False),
+        ],
+        {},
+    )
+    svc.save_shapes(
+        "user",
+        creates=[
+            NewShape("wall", {"points": [[0.1, 0.1], [0.4, 0.1]], "closed": False}),
+            NewShape(
+                "furniture",
+                {"rect": {"cx": 0.5, "cy": 0.5, "w": 0.2, "h": 0.1, "angle": 20}},
+                "Couch",
+            ),
+            NewShape("label", {"x": 0.5, "y": 0.5, "size": 0.02}, "Patio"),
+        ],
+        updates=[],
+        deletes=[],
+        based_on=0,
+    )
+    svc.add_link("user", ids[0], ids[3], "wired", "port 2")
+    svc.add_link("user", ids[3], ids[4], "wifi")
+    svc.create_placeholder_device("user", "Hall switch", "switch")
+
+    # Bluetooth: one claimed device heard in a room, one claimed and never heard, one hidden.
+    heard, silent = ids[5], ids[6]
+    svc.claim_ble("user", Identity("address", BLE_ADDR), device_id=heard)
+    svc.claim_ble("user", Identity("address", "00:00:5e:00:53:07"), device_id=silent)
+    with db:  # the digest of a hidden identity lands in the change log: pin its salt
+        db.execute("UPDATE ble_salt SET salt = ? WHERE id = 1", (b"\x01" * 16,))
+    svc.hide_ble("user", Identity("address", HIDDEN_ADDR), "Neighbour tag")
+    minute = clock().strftime(BLE_MINUTE_FMT)
+    row = MinuteRow(heard, BLE_SCANNER, minute, -61, 4, clock())
+    svc.record_ble_minutes([row])
+    scanner_id = int(db.execute("SELECT id FROM ble_scanner").fetchone()[0])
+    svc.link_scanner("user", scanner_id, ids[0])
+    later = MinuteRow(
+        heard,
+        BLE_SCANNER,
+        (clock() + timedelta(minutes=1)).strftime(BLE_MINUTE_FMT),
+        -58,
+        2,
+        clock() + timedelta(minutes=1),
+    )
+    svc.record_ble_minutes([later])
+    app.state.bluetooth = StubRuntime(
+        [
+            ble_candidate(clock),
+            ble_candidate(clock, "00:00:5e:00:53:03", -40, None),
+            ble_candidate(clock, "00:00:5e:00:53:02", -92),
+            ble_candidate(clock, HIDDEN_ADDR, -50),
+        ],
+        db=db,
+    )
+    with db:
+        db.execute(
+            "INSERT INTO collector_status(name, last_ok, next_run_at) VALUES (?, ?, ?)",
+            ("arp", "2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z"),
+        )
+        db.execute(
+            "INSERT INTO collector_status(name, last_error, last_error_at, consecutive_failures,"
+            " next_run_at) VALUES (?, ?, ?, ?, ?)",
+            ("router", "timed out", "2026-01-01T00:00:00Z", 3, "2026-01-01T00:10:00Z"),
+        )
+    clock.advance(minutes=10)
+
+
+@pytest.fixture
+def world(app: FastAPI, clock: FixedClock, db: sqlite3.Connection) -> FastAPI:
+    _build_world(app, clock, db)
+    return app
+
+
+# (snapshot name, path, query params). Every GET route, with the variants that change the shape.
+READ_SNAPSHOTS: list[tuple[str, str, dict[str, Any]]] = [
+    ("devices", "/api/v1/devices", {"limit": 5}),
+    ("devices_page2", "/api/v1/devices", {"limit": 5, "offset": 5}),
+    ("devices_last_page", "/api/v1/devices", {"limit": 1000, "offset": 40}),
+    ("devices_filtered", "/api/v1/devices", {"online": "true", "q": "office", "limit": 3}),
+    ("devices_empty", "/api/v1/devices", {"q": "no-such-device"}),
+    ("device_1", "/api/v1/devices/1", {}),
+    ("device_6", "/api/v1/devices/6", {}),
+    ("inbox", "/api/v1/inbox", {}),
+    ("search_device_and_room", "/api/v1/search", {"q": "o"}),
+    ("search_blank", "/api/v1/search", {"q": ""}),
+    ("services", "/api/v1/services", {"device_id": 1}),
+    ("services_by_port", "/api/v1/services", {"port": 443}),
+    ("changes", "/api/v1/changes", {"limit": 4}),
+    ("changes_next", "/api/v1/changes", {"limit": 4, "before": 10_000}),
+    ("changes_last_page", "/api/v1/changes", {"limit": 1000, "actor": "user"}),
+    ("topology", "/api/v1/topology", {}),
+    ("collectors", "/api/v1/collectors", {}),
+    ("floorplan", "/api/v1/floorplan", {}),
+    ("find", "/api/v1/find", {}),
+    ("find_filtered", "/api/v1/find", {"q": "zzz"}),
+    ("ble_candidates", "/api/v1/ble/candidates", {}),
+    ("ble_candidates_weak", "/api/v1/ble/candidates", {"include_weak": "true"}),
+    ("ble_hidden", "/api/v1/ble/hidden", {}),
+    ("ble_scanners", "/api/v1/ble/scanners", {}),
+]
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "params"), READ_SNAPSHOTS, ids=[n for n, _, _ in READ_SNAPSHOTS]
+)
+def test_read_snapshot(world: FastAPI, name: str, path: str, params: dict[str, Any]) -> None:
+    with TestClient(world) as c:
+        _assert_snapshot(name, c.get(path, params=params))
+
+
+def test_snapshots_cover_the_variants(world: FastAPI) -> None:
+    """The world really has the shapes the snapshots are meant to pin down."""
+    with TestClient(world) as c:
+        fp = c.get("/api/v1/floorplan").json()
+        entries = [*fp["placed"], *fp["roaming"], *fp["unplaced"]]
+        assert any("heard" in e for e in entries) and any("heard" not in e for e in entries)
+        assert fp["placed"] and fp["roaming"] and fp["unplaced"] and fp["shapes"]
+        assert "file_name" not in fp["plan"]
+        edges = c.get("/api/v1/topology").json()["edges"]
+        assert any(isinstance(e["id"], str) for e in edges)
+        assert any(isinstance(e["id"], int) for e in edges)
+        rows = c.get("/api/v1/find").json()
+        assert [r["last"] is None for r in rows].count(True) == 1 and len(rows) == 2
+        kinds = {h["kind"] for h in c.get("/api/v1/search", params={"q": "o"}).json()}
+        assert kinds == {"device", "room"}
+        assert c.get("/api/v1/devices", params={"limit": 5}).json()["next_offset"] == 5
+        assert c.get("/api/v1/changes", params={"limit": 4}).json()["next_before"] is not None
+
+
+def test_floorplan_snapshots_without_plan_and_blank(app: FastAPI) -> None:
+    with TestClient(app) as c:
+        _assert_snapshot("floorplan_no_plan", c.get("/api/v1/floorplan"))
+        app.state.service.create_blank_plan(
+            "user", width_mm=12_000, height_mm=9_000, units="metric"
+        )
+        _assert_snapshot("floorplan_blank_plan", c.get("/api/v1/floorplan"))
+
+
+def test_candidates_snapshot_without_runtime(app: FastAPI) -> None:
+    app.state.bluetooth = None
+    with TestClient(app) as c:
+        _assert_snapshot("ble_candidates_no_runtime", c.get("/api/v1/ble/candidates"))
+
+
+def test_write_snapshots(world: FastAPI, db: sqlite3.Connection, clock: FixedClock) -> None:
+    """Each write's response, in one fixed sequence over the same world."""
+    with TestClient(world) as c:
+        ids = [int(r[0]) for r in db.execute("SELECT id FROM device ORDER BY id")]
+        a, b = ids[10], ids[11]
+        r = c.post("/api/v1/devices/placeholder", json={"name": "Closet switch", "type": "switch"})
+        _assert_snapshot("w_placeholder", r)
+        placeholder = r.json()["device_id"]
+        _assert_snapshot(
+            "w_patch_device", c.patch(f"/api/v1/devices/{a}", json={"fields": {"name": "Hall NAS"}})
+        )
+        _assert_snapshot(
+            "w_set_place", c.put(f"/api/v1/devices/{a}/place", json={"name": "Garage"})
+        )
+        iface = int(db.execute("SELECT id FROM interface WHERE device_id = ?", (b,)).fetchone()[0])
+        _assert_snapshot(
+            "w_claim_interface", c.post(f"/api/v1/interfaces/{iface}/claim", json={"device_id": a})
+        )
+        r = c.post(
+            "/api/v1/links", json={"a_device_id": a, "b_device_id": placeholder, "kind": "wired"}
+        )
+        _assert_snapshot("w_add_link", r)
+        _assert_snapshot("w_remove_link", c.delete(f"/api/v1/links/{r.json()['link_id']}"))
+        layout = {"positions": {str(a): [10.5, 20], str(ids[12]): [0, 0.25]}}
+        _assert_snapshot("w_layout", c.put("/api/v1/topology/layout", json=layout))
+        batch = c.patch(f"/api/v1/devices/{ids[13]}", json={"fields": {"owner": "Kim"}}).json()[
+            "batch_id"
+        ]
+        _assert_snapshot("w_undo", c.post(f"/api/v1/changes/{batch}/undo"))
+        _assert_snapshot("w_forget_device", c.delete(f"/api/v1/devices/{placeholder}"))
+        room = {"name": "Porch", "polygon": [[0.1, 0.6], [0.4, 0.6], [0.4, 0.9], [0.1, 0.9]]}
+        _assert_snapshot("w_put_room", c.put("/api/v1/floorplan/rooms", json=room))
+        porch = int(db.execute("SELECT id FROM place WHERE name = 'Porch'").fetchone()[0])
+        _assert_snapshot(
+            "w_rename_room",
+            c.put(f"/api/v1/floorplan/rooms/{porch}/name", json={"name": "Veranda"}),
+        )
+        last = q.last_placement_batch(db, ids[14])
+        placements = {
+            "placements": [{"device_id": ids[14], "place_id": porch}],
+            "based_on": {str(ids[14]): last},
+        }
+        _assert_snapshot("w_placements", c.post("/api/v1/floorplan/placements", json=placements))
+        new = {
+            "identity": "address:00:00:5e:00:53:03",
+            "new": {"name": "Remote", "type": "remote"},
+        }
+        world.state.bluetooth = StubRuntime(
+            [
+                ble_candidate(clock, "00:00:5e:00:53:03", -40),
+                ble_candidate(clock, "00:00:5e:00:53:04", -50),
+            ],
+            db=db,
+        )
+        _assert_snapshot("w_ble_claim", c.post("/api/v1/ble/claim", json=new))
+        _assert_snapshot(
+            "w_ble_hide", c.post("/api/v1/ble/hide", json={"identity": "address:00:00:5e:00:53:04"})
+        )
+        hidden_id = int(db.execute("SELECT id FROM ble_hidden ORDER BY id DESC").fetchone()[0])
+        _assert_snapshot("w_ble_unhide", c.delete(f"/api/v1/ble/hidden/{hidden_id}"))
+        scanner = int(db.execute("SELECT id FROM ble_scanner").fetchone()[0])
+        _assert_snapshot(
+            "w_ble_link_scanner",
+            c.put(f"/api/v1/ble/scanners/{scanner}/device", json={"device_id": ids[1]}),
+        )
+        ident = int(db.execute("SELECT id FROM ble_identity ORDER BY id DESC").fetchone()[0])
+        _assert_snapshot("w_ble_unclaim", c.delete(f"/api/v1/ble/identities/{ident}"))
+
+
+def test_deep_scan_snapshot(app: FastAPI) -> None:
+    app.state.deep_scan_runner = FakeRunner()
+    with TestClient(app) as c:
+        _assert_snapshot(
+            "w_deep_scan", c.post(f"/api/v1/devices/{_device_with_ip(c)['id']}/deep-scan")
+        )

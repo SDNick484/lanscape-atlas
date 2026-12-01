@@ -1,0 +1,30 @@
+{
+  "status": 200,
+  "body": {
+    "connected": true,
+    "min_rssi": -80,
+    "weak_hidden": 1,
+    "candidates": [
+      {
+        "identity": "address:00:00:5e:00:53:03",
+        "name": null,
+        "best_rssi": -40,
+        "source": "00:00:5e:00:53:aa",
+        "first_heard": "2025-12-31T23:55:00Z",
+        "last_heard": "2026-01-01T00:00:00Z",
+        "adverts": 7,
+        "typical_gap_s": 2.5
+      },
+      {
+        "identity": "address:00:00:5e:00:53:01",
+        "name": "Tag",
+        "best_rssi": -55,
+        "source": "00:00:5e:00:53:aa",
+        "first_heard": "2025-12-31T23:55:00Z",
+        "last_heard": "2026-01-01T00:00:00Z",
+        "adverts": 7,
+        "typical_gap_s": 2.5
+      }
+    ]
+  }
+}

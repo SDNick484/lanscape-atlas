@@ -1,0 +1,27 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "device_id": 6,
+      "name": "Bedroom-TV",
+      "type": null,
+      "last": {
+        "device_id": 6,
+        "at": "2026-01-01T00:01:00Z",
+        "rssi": -58,
+        "place_id": 1,
+        "place_name": "Office",
+        "scanner_name": null,
+        "scanner_source": "00:00:5e:00:53:aa"
+      },
+      "badge": "intermittent"
+    },
+    {
+      "device_id": 7,
+      "name": "phone-b",
+      "type": null,
+      "last": null,
+      "badge": "not_heard_24h"
+    }
+  ]
+}

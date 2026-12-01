@@ -1,0 +1,101 @@
+{
+  "status": 200,
+  "body": {
+    "items": [
+      {
+        "id": 6,
+        "name": "Bedroom-TV",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.21",
+        "macs": [
+          "00:00:5e:00:53:21"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:01",
+        "band": "5",
+        "service_count": 1,
+        "last_seen": "2026-01-01T00:05:45Z",
+        "trust": "new"
+      },
+      {
+        "id": 7,
+        "name": "phone-b",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.41",
+        "macs": [
+          "02:00:5e:00:53:41"
+        ],
+        "vendor": null,
+        "place": null,
+        "ap_node": "00:00:5e:00:53:01",
+        "band": "5",
+        "service_count": 0,
+        "last_seen": "2026-01-01T00:02:45Z",
+        "trust": "new"
+      },
+      {
+        "id": 8,
+        "name": "e-reader",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.88",
+        "macs": [
+          "00:00:5e:00:53:88"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:01",
+        "band": "2.4",
+        "service_count": 0,
+        "last_seen": "2026-01-01T00:06:17Z",
+        "trust": "new"
+      },
+      {
+        "id": 9,
+        "name": "cam-nursery",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.73",
+        "macs": [
+          "00:00:5e:00:53:73"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:01",
+        "band": "2.4",
+        "service_count": 1,
+        "last_seen": "2026-01-01T00:05:19Z",
+        "trust": "new"
+      },
+      {
+        "id": 10,
+        "name": "smart-plug-2",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.83",
+        "macs": [
+          "00:00:5e:00:53:83"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:02",
+        "band": "2.4",
+        "service_count": 0,
+        "last_seen": "2026-01-01T00:01:56Z",
+        "trust": "new"
+      }
+    ],
+    "total": 45,
+    "limit": 5,
+    "offset": 5,
+    "next_offset": 10
+  }
+}
