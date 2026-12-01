@@ -53,10 +53,10 @@
   if (!app || !dataEl) {
     return;
   }
+  var Atlas = window.Atlas;
   var ROOT = app.getAttribute("data-root") || "";
   var CSRF = app.getAttribute("data-csrf") || "";
   var SVGNS = "http://www.w3.org/2000/svg";
-  var EPS = 1e-12; // same as lanscape_atlas.floorplan.geometry._EPS
   var NUDGE = 0.005;
   var BIG_NUDGE = 0.025; // Shift + arrow
   var UNNAMED = "(unnamed)";
@@ -96,42 +96,12 @@
   var carryRoomEl = document.getElementById("fp-carry-room");
 
   // ----------------------------------------------------------- geometry
-  // Port of floorplan/geometry.py: points on an edge or vertex count as inside.
+  // The shared copy (atlas-geometry.js, a port of floorplan/geometry.py): points on an
+  // edge or vertex count as inside.
 
-  function onSegment(x, y, a, b) {
-    var cross = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
-    if (Math.abs(cross) > EPS) {
-      return false;
-    }
-    return (
-      Math.min(a[0], b[0]) - EPS <= x && x <= Math.max(a[0], b[0]) + EPS &&
-      Math.min(a[1], b[1]) - EPS <= y && y <= Math.max(a[1], b[1]) + EPS
-    );
-  }
-
-  function pointInPolygon(x, y, poly) {
-    var n = poly.length;
-    var i;
-    for (i = 0; i < n; i++) {
-      if (onSegment(x, y, poly[i], poly[(i + 1) % n])) {
-        return true;
-      }
-    }
-    var inside = false;
-    var j = n - 1;
-    for (i = 0; i < n; i++) {
-      var xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
-      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) {
-        inside = !inside;
-      }
-      j = i;
-    }
-    return inside;
-  }
-
-  function round4(v) { return Math.round(v * 10000) / 10000; }
-
-  function clamp01(v) { return Math.min(1, Math.max(0, v)); }
+  var pointInPolygon = Atlas.geometry.pointInPolygon;
+  var round4 = Atlas.geometry.round4;
+  var clamp01 = Atlas.geometry.clamp01;
 
   function polygonOf(placeId) {
     var r = roomById[placeId];
@@ -1132,20 +1102,12 @@
     var btn = document.getElementById("scale-save");
     btn.disabled = true;
     setStatus("Saving…");
-    fetch(ROOT + "/floorplan/scale", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", Accept: "application/json", "X-CSRF-Token": CSRF },
-      body: JSON.stringify({ width_mm: got.mm / span }),
-    }).then(function (r) {
-      return r.json().then(function (data) { return { r: r, data: data }; }, function () { return { r: r, data: null }; });
-    }).then(function (res) {
+    post("/floorplan/scale", { width_mm: got.mm / span }).then(function (res) {
       if (res.r.ok) {
         window.location.assign(ROOT + "/floorplan?saved=scale");
         return;
       }
-      var detail = res.data && res.data.detail;
-      scaleError(typeof detail === "string" ? detail : "Could not save the scale (HTTP " + res.r.status + ").");
+      scaleError(Atlas.http.detail(res, "Could not save the scale (HTTP " + res.r.status + ")."));
       btn.disabled = false;
     }, function () {
       scaleError("Network error: the scale was not saved.");
@@ -1259,21 +1221,13 @@
   // ---------------------------------------------------------------- save
 
   function post(path, body) {
-    return fetch(ROOT + path, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", Accept: "application/json", "X-CSRF-Token": CSRF },
-      body: JSON.stringify(body),
-    }).then(function (r) {
-      return r.json().then(function (data) { return { r: r, data: data }; }, function () { return { r: r, data: null }; });
-    });
+    return Atlas.http.send("POST", ROOT + path, { csrf: CSRF, body: body });
   }
 
   // The page's own embedded data, fetched again: the current shapes, their batch and
   // every device's last_batch. Resolves null when it cannot be read.
   function fetchCurrent() {
-    return fetch(ROOT + "/floorplan", { credentials: "same-origin", headers: { Accept: "text/html" } })
-      .then(function (r) { return r.ok ? r.text() : null; })
+    return Atlas.http.text(ROOT + "/floorplan")
       .then(function (html) {
         var el = html && new DOMParser().parseFromString(html, "text/html").getElementById("fp-data");
         return el ? JSON.parse(el.textContent || "{}") : null;
@@ -1349,8 +1303,7 @@
         shapesConflict(res.data && res.data.message);
         return;
       }
-      var detail = res.data && res.data.detail;
-      setStatus(typeof detail === "string" ? detail : "Could not save the drawing (HTTP " + res.r.status + ").", true);
+      setStatus(Atlas.http.detail(res, "Could not save the drawing (HTTP " + res.r.status + ")."), true);
       saveBtn.disabled = false;
     }, function () {
       setStatus("Network error: your drawing is still here.", true);
@@ -1437,14 +1390,7 @@
     });
     saveBtn.disabled = true;
     setStatus("Saving…");
-    fetch(ROOT + "/floorplan/placements", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", Accept: "application/json", "X-CSRF-Token": CSRF },
-      body: JSON.stringify({ placements: placements, based_on: basedOn }),
-    }).then(function (r) {
-      return r.json().then(function (data) { return { r: r, data: data }; }, function () { return { r: r, data: null }; });
-    }).then(function (res) {
+    post("/floorplan/placements", { placements: placements, based_on: basedOn }).then(function (res) {
       if (res.r.ok) {
         dirty = {};
         window.location.assign(ROOT + "/floorplan?saved=placements");
@@ -1454,8 +1400,7 @@
         placementsConflict(res.data);
         return;
       }
-      var detail = res.data && res.data.detail;
-      setStatus(typeof detail === "string" ? detail : "Could not save (HTTP " + res.r.status + ").", true);
+      setStatus(Atlas.http.detail(res, "Could not save (HTTP " + res.r.status + ")."), true);
       saveBtn.disabled = false;
     }, function () {
       setStatus("Network error: your changes are still here.", true);

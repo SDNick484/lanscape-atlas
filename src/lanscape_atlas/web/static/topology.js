@@ -7,6 +7,8 @@
  *   POST /topology/links/{id}/delete
  *   POST /topology/placeholder       {name, type}
  * and searches with GET /topology/search?q= (ranked {device_id, name, type}).
+ * The fetch helper, the search combobox and the room colour rule are shared with the
+ * floor plan page: atlas-common.js, atlas-http.js and atlas-search.js load first.
  *
  * Selecting two devices without a pointer: Enter in the search box picks a result and
  * makes it the only selection; Shift+Enter (or the "Add to selection" button, or a
@@ -20,6 +22,7 @@
 (function () {
   "use strict";
 
+  var Atlas = window.Atlas;
   var host = document.getElementById("topology");
   if (!host || typeof window.cytoscape !== "function") {
     return;
@@ -27,9 +30,8 @@
   var ROOT = host.getAttribute("data-root") || "";
   var CSRF = host.getAttribute("data-csrf") || "";
   var SAVE_DELAY_MS = 1000;
-  var PLACE_COLOURS = 10;
+  var PLACE_COLOURS = Atlas.PLACE_COLOURS;
   var ZOOM_STEP = 1.25;
-  var SEARCH_DELAY_MS = 200;
   var HOWTO_KEY = "atlas.topology.howto";
 
   var statusEl = document.getElementById("topo-status");
@@ -52,34 +54,10 @@
   }
 
   function request(method, path, body, keepalive) {
-    var opts = { method: method, credentials: "same-origin", headers: { Accept: "application/json" } };
-    if (keepalive) {
-      // Lets the final layout save outlive the page on unload.
-      opts.keepalive = true;
-    }
-    if (method !== "GET") {
-      opts.headers["Content-Type"] = "application/json";
-      opts.headers["X-CSRF-Token"] = CSRF;
-      opts.body = JSON.stringify(body || {});
-    }
-    return fetch(ROOT + path, opts).then(function (r) {
-      return r.json().then(
-        function (data) { return { r: r, data: data }; },
-        function () { return { r: r, data: null }; }
-      );
-    }).then(function (res) {
-      if (!res.r.ok) {
-        var detail = res.data && res.data.detail;
-        var msg = typeof detail === "string" ? detail : "request failed (HTTP " + res.r.status + ")";
-        throw new Error(msg);
-      }
-      return res.data;
-    });
+    return Atlas.http.json(method, ROOT + path, { csrf: CSRF, body: body, keepalive: keepalive });
   }
 
-  function isId(v) {
-    return typeof v === "number" && isFinite(v) && Math.floor(v) === v && v > 0;
-  }
+  var isId = Atlas.isId;
 
   function nodeKey(deviceId) { return "d" + deviceId; }
 
@@ -106,7 +84,7 @@
         placeholder: n.placeholder === true,
         placeId: isId(n.place_id) ? n.place_id : null,
         // Palette slot; -1 (no place, or a deleted one) keeps the neutral fill.
-        placeIdx: isId(n.place_id) ? n.place_id % PLACE_COLOURS : -1,
+        placeIdx: Atlas.placeSlot(n.place_id),
         saved: positioned
       },
       // Placeholders (no interfaces) can never be seen online: not dimmed.
@@ -370,8 +348,12 @@
       : "Select a manual link";
   }
 
+  // The one place the page reads the graph: the first load and every later reload
+  // (syncEdges below) go through it.
+  function fetchGraph() { return request("GET", "/topology/data"); }
+
   function syncEdges() {
-    return request("GET", "/topology/data").then(function (graph) {
+    return fetchGraph().then(function (graph) {
       var ids = {};
       cy.nodes().forEach(function (n) { ids[n.data("deviceId")] = true; });
       cy.batch(function () {
@@ -490,7 +472,7 @@
     (graph.places || []).forEach(function (p) {
       if (!p || !isId(p.id) || !used[p.id]) { return; }
       var name = typeof p.name === "string" && p.name.trim() ? p.name : "#" + p.id;
-      item("p" + (p.id % PLACE_COLOURS), name);
+      item("p" + Atlas.placeSlot(p.id), name);
     });
     item("none", "no place");
   }
@@ -534,15 +516,10 @@
 
   var searchInput = document.getElementById("topo-search");
   var searchList = document.getElementById("topo-search-list");
-  var searchTimer = null;
-  var searchSeq = 0;
-  var searchActive = -1;
+  var searchBox = null;
   // The device the "Add to selection" button acts on: the highlighted result, else the
   // top one, else the last one picked. Cleared when the query changes.
   var searchCandidate = null;
-
-  // Only real options: the "No matches" row is a presentation item, not an option.
-  function searchOptions() { return searchList ? searchList.querySelectorAll("[role=option]") : []; }
 
   function setCandidate(deviceId) {
     searchCandidate = isId(deviceId) ? deviceId : null;
@@ -555,88 +532,9 @@
     addSelBtn.disabled = !(node && node.nonempty() && !node.selected());
   }
 
-  function closeSearch() {
-    if (!searchList) { return; }
-    searchList.hidden = true;
-    searchActive = -1;
-    searchInput.setAttribute("aria-expanded", "false");
-    searchInput.removeAttribute("aria-activedescendant");
-  }
-
-  function setActive(i) {
-    var opts = searchOptions();
-    if (!opts.length) { return; }
-    searchActive = (i + opts.length) % opts.length;
-    for (var k = 0; k < opts.length; k++) {
-      opts[k].setAttribute("aria-selected", k === searchActive ? "true" : "false");
-    }
-    searchInput.setAttribute("aria-activedescendant", opts[searchActive].id);
-    opts[searchActive].scrollIntoView({ block: "nearest" });
-    setCandidate(Number(opts[searchActive].getAttribute("data-device-id")));
-  }
-
-  function renderResults(results) {
-    while (searchList.firstChild) { searchList.removeChild(searchList.firstChild); }
-    searchActive = -1;
-    searchInput.removeAttribute("aria-activedescendant");
-    var shown = 0;
-    var first = null;
-    results.forEach(function (r) {
-      if (!r || !isId(r.device_id)) { return; }
-      var li = document.createElement("li");
-      li.id = "topo-search-opt-" + shown;
-      li.setAttribute("role", "option");
-      li.setAttribute("aria-selected", "false");
-      li.setAttribute("data-device-id", String(r.device_id));
-      var name = typeof r.name === "string" && r.name.trim() ? r.name : "#" + r.device_id;
-      var nameEl = document.createElement("span");
-      nameEl.textContent = name;
-      li.appendChild(nameEl);
-      if (typeof r.type === "string" && r.type) {
-        var typeEl = document.createElement("span");
-        typeEl.className = "muted";
-        typeEl.textContent = " " + r.type;
-        li.appendChild(typeEl);
-      }
-      // mousedown, not click: runs before the input's blur can close the list.
-      li.addEventListener("mousedown", function (ev) {
-        ev.preventDefault();
-        pickResult(r.device_id, ev.shiftKey);
-      });
-      searchList.appendChild(li);
-      if (first === null) { first = r.device_id; }
-      shown += 1;
-    });
-    if (!shown) {
-      var none = document.createElement("li");
-      none.className = "muted";
-      none.setAttribute("role", "presentation");
-      none.textContent = "No matches";
-      searchList.appendChild(none);
-    }
-    searchList.hidden = false;
-    searchInput.setAttribute("aria-expanded", "true");
-    setCandidate(first);
-  }
-
-  function runSearch() {
-    searchTimer = null;
-    var q = searchInput.value.trim();
-    var seq = ++searchSeq;
-    if (!q) { closeSearch(); return; }
-    request("GET", "/topology/search?q=" + encodeURIComponent(q)).then(function (results) {
-      if (seq !== searchSeq) { return; }  // a newer query is in flight
-      renderResults(Array.isArray(results) ? results : []);
-    }).catch(function (err) {
-      if (seq !== searchSeq) { return; }
-      closeSearch();
-      setStatus("Search failed: " + err.message, true);
-    });
-  }
-
   // add: keep what is already selected and add this device to it (Shift+Enter).
   function pickResult(deviceId, add) {
-    closeSearch();
+    searchBox.close();
     if (!cy) { return; }
     var node = cy.getElementById(nodeKey(deviceId));
     if (node.empty()) {
@@ -669,35 +567,28 @@
     setTimeout(function () { node.removeClass("pulse"); }, 1000);
   }
 
-  function onSearchKey(ev) {
-    var open = !searchList.hidden;
-    if (ev.key === "ArrowDown") {
-      ev.preventDefault();
-      if (!open && searchInput.value.trim()) { runSearch(); return; }
-      setActive(searchActive + 1);
-    } else if (ev.key === "ArrowUp") {
-      ev.preventDefault();
-      setActive(searchActive < 0 ? -1 : searchActive - 1);
-    } else if (ev.key === "Enter") {
-      ev.preventDefault();
-      var opts = searchOptions();
-      var opt = open && opts.length ? opts[searchActive >= 0 ? searchActive : 0] : null;
-      var id = opt ? Number(opt.getAttribute("data-device-id")) : 0;
-      if (isId(id)) { pickResult(id, ev.shiftKey); }
-    } else if (ev.key === "Escape") {
-      if (open) { ev.preventDefault(); closeSearch(); }
-    }
-  }
-
   function initSearch() {
     if (!searchInput || !searchList) { return; }
-    searchInput.addEventListener("input", function () {
-      setCandidate(null);
-      if (searchTimer !== null) { clearTimeout(searchTimer); }
-      searchTimer = setTimeout(runSearch, SEARCH_DELAY_MS);
+    searchBox = Atlas.combobox({
+      input: searchInput,
+      list: searchList,
+      idPrefix: "topo-search-opt-",
+      search: function (q) { return request("GET", "/topology/search?q=" + encodeURIComponent(q)); },
+      option: function (r) {
+        if (!isId(r.device_id)) { return null; }
+        return {
+          name: typeof r.name === "string" && r.name.trim() ? r.name : "#" + r.device_id,
+          tag: typeof r.type === "string" ? r.type : "",
+          attrs: { "data-device-id": r.device_id },
+          value: r.device_id
+        };
+      },
+      onPick: function (deviceId, ev) { pickResult(deviceId, ev.shiftKey); },
+      onActive: setCandidate,
+      onResults: setCandidate,
+      onInput: function () { setCandidate(null); },
+      onError: function (err) { setStatus("Search failed: " + err.message, true); }
     });
-    searchInput.addEventListener("keydown", onSearchKey);
-    searchInput.addEventListener("blur", closeSearch);
   }
 
   // --------------------------------------------------------------- init
@@ -770,7 +661,7 @@
     }
   });
 
-  request("GET", "/topology/data").then(init).catch(function (err) {
+  fetchGraph().then(init).catch(function (err) {
     setStatus("Could not load the topology: " + err.message, true);
   });
 })();

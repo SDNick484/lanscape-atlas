@@ -1248,3 +1248,65 @@ def test_history_is_rebased_after_a_stale_save(page: Any, live_server: str, tmp_
     assert page.locator(".fp-wall").count() == 2
     _save(page)
     assert sorted(s["kind"] for s in _shapes(db)) == ["door", "wall", "wall"]
+
+
+# ------------------------------------------ a drag redraws only what it changed
+
+LAYERS = """() => ['.fp-shapes', '.fp-texts', '.fp-lengths'].map(
+    s => document.querySelector('#plan-svg ' + s).innerHTML)"""
+MARK = """() => document.querySelectorAll(
+    '#plan-svg .fp-shapes > *, #plan-svg .fp-texts > *, #plan-svg .fp-lengths > *'
+).forEach(e => { e.__kept = true; })"""
+REPLACED = """() => Array.from(document.querySelectorAll(
+    '#plan-svg .fp-shapes > *, #plan-svg .fp-texts > *, #plan-svg .fp-lengths > *'
+)).filter(e => !e.__kept).map(e => e.getAttribute('class').split(' ')[0])"""
+
+
+@pytest.mark.parametrize(
+    ("what", "start", "end", "replaced"),
+    [
+        # A wall: its own path and its length label, nothing else.
+        ("wall", (0.3, 0.2), (0.4, 0.3), ["fp-wall", "fp-length"]),
+        # A door: itself, and the walls it cuts a gap in (no measurement labels move).
+        ("door", (0.35, 0.6), (0.45, 0.6), ["fp-wall", "fp-wall", "fp-door"]),
+        # Furniture: its body and its width x depth label.
+        ("furniture", (0.7, 0.3), (0.75, 0.35), ["fp-furniture", "fp-length"]),
+        ("label", (0.7, 0.7), (0.6, 0.8), ["fp-label"]),
+    ],
+)
+def test_a_drag_redraws_only_the_shape_it_moves(
+    page: Any,
+    live_server: str,
+    tmp_path: Path,
+    what: str,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    replaced: list[str],
+) -> None:
+    _blank(live_server)
+    db = _db(tmp_path)
+    _seed(
+        live_server,
+        db,
+        ("wall", {"points": [[0.2, 0.2], [0.4, 0.2]], "closed": False}),
+        ("wall", {"points": [[0.2, 0.6], [0.5, 0.6]], "closed": False}),
+        ("door", {"x": 0.35, "y": 0.6, "angle": 0, "width": 0.05, "flip": 0}),
+        ("furniture", {"rect": {"cx": 0.7, "cy": 0.3, "w": 0.1, "h": 0.1, "angle": 0}}),
+    )
+    _seed_named(live_server, db, "label", {"x": 0.7, "y": 0.7, "size": 0.02}, "Sofa")
+    _open_draw(page, live_server, "select")
+    _click(page, *start)  # selecting redraws everything: do it before marking the nodes
+    page.evaluate(MARK)
+    page.mouse.move(*_client(page, *start))
+    page.mouse.down()
+    page.mouse.move(*_client(page, *end), steps=6)
+    # Mid-drag: the shapes it did not move are the very nodes that were there.
+    assert sorted(page.evaluate(REPLACED)) == sorted(replaced)
+    incremental = page.evaluate(LAYERS)
+    # A zoom round trip redraws every shape from scratch; the sizes depend on the zoom
+    # alone, so the picture must come out identical.
+    page.evaluate("window.LanscapeFP.view.zoomTo(3)")
+    page.evaluate("window.LanscapeFP.view.zoomTo(1)")
+    assert page.evaluate(LAYERS) == incremental, what
+    page.mouse.up()
+    assert _dirty(page) == 1
