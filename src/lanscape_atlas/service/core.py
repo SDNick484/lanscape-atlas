@@ -9,6 +9,7 @@ change-log conventions every write follows.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 from collections.abc import Iterator, Mapping
@@ -524,6 +525,26 @@ class ServiceCore:
             device_id = self._create_device(batch_id, actor, name, type)
         self._publish(batch_id, actor)
         return device_id, batch_id
+
+    def save_topology_layout(self, positions: Mapping[int, tuple[float, float]]) -> int:
+        """Upsert saved topology node positions in one transaction; returns how many.
+
+        A layout preference, so not logged as a change and not published. A non-finite
+        coordinate raises ``Invalid`` and an unknown device id raises ``NotFound``; either
+        way nothing is written.
+        """
+        for device_id, (x, y) in positions.items():
+            if not (math.isfinite(x) and math.isfinite(y)):
+                raise Invalid(f"position for device {device_id} must be finite numbers")
+        with self._write_txn():
+            for device_id, (x, y) in positions.items():
+                self._device_row(device_id)  # NotFound if it does not exist
+                self.conn.execute(
+                    "INSERT INTO topology_layout(device_id, x, y) VALUES (?, ?, ?)"
+                    " ON CONFLICT(device_id) DO UPDATE SET x = excluded.x, y = excluded.y",
+                    (device_id, float(x), float(y)),
+                )
+        return len(positions)
 
     @staticmethod
     def _check_new_device(name: object, type: object) -> tuple[str, str]:

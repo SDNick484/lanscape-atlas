@@ -2,7 +2,8 @@
 
 ``GET /api/v1/topology`` and ``GET /topology/data`` both return ``topology_graph``;
 the bearer-token API and the CSRF-protected page endpoints both write through
-``save_layout``, ``add_link`` and the ``Service`` methods, so the two surfaces
+``add_link``, ``create_placeholder`` and the ``Service`` methods (the layout write is
+``Service.save_topology_layout``), so the two surfaces
 cannot drift. Request bodies live here for the same reason.
 
 Edges: manual/discovered ``link`` rows, plus edges derived at query time from
@@ -15,19 +16,17 @@ an endpoint is a non-infrastructure device wired by hand to a switch or hub.
 
 from __future__ import annotations
 
-import math
 import sqlite3
 from collections.abc import Mapping
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
-from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.service import Service
 from lanscape_atlas.service.core import LINK_DETAIL_MAX, SHORT_TEXT_MAX
+from lanscape_atlas.web.common import MAX_ID
 
-# sqlite INTEGER range; ids start at 1. Out of range -> 422, never an OverflowError 500.
-MAX_ID = 2**63 - 1
+# Ids start at 1 and stop at sqlite's INTEGER range (MAX_ID): out of range is 422.
 BodyId = Annotated[int, Field(ge=1, le=MAX_ID)]
 
 Graph = dict[str, list[dict[str, Any]]]
@@ -238,38 +237,6 @@ def topology_graph(conn: sqlite3.Connection) -> Graph:
         for r in conn.execute("SELECT id, name FROM place ORDER BY id")
     ]
     return {"nodes": nodes, "edges": dedupe_edges(links, derived, types), "places": places}
-
-
-def save_layout(svc: Service, positions: Mapping[int, tuple[float, float]]) -> int:
-    """Upsert saved node positions in one transaction; returns how many were written.
-
-    A layout preference, so not logged as a change. Non-finite coordinates raise
-    ``Invalid`` (422) and an unknown device id raises ``NotFound`` (404); either
-    way nothing is written.
-    """
-    for device_id, (x, y) in positions.items():
-        if not (math.isfinite(x) and math.isfinite(y)):
-            raise Invalid(f"position for device {device_id} must be finite numbers")
-    conn = svc.conn
-    with svc.lock:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            for device_id, (x, y) in positions.items():
-                if (
-                    conn.execute("SELECT 1 FROM device WHERE id = ?", (device_id,)).fetchone()
-                    is None
-                ):
-                    raise NotFound(f"no device with id {device_id}")
-                conn.execute(
-                    "INSERT INTO topology_layout(device_id, x, y) VALUES (?, ?, ?)"
-                    " ON CONFLICT(device_id) DO UPDATE SET x = excluded.x, y = excluded.y",
-                    (device_id, float(x), float(y)),
-                )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-    return len(positions)
 
 
 def add_link(svc: Service, actor: str, body: LinkBody) -> dict[str, int]:

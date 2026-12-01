@@ -31,16 +31,10 @@ from lanscape_atlas.clock import iso
 from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.service import Service
 from lanscape_atlas.service import ble_queries as bq
+from lanscape_atlas.web.common import ACTOR, PathId, get_service
 from lanscape_atlas.web.topology import BatchResult, ResponseModel
 
-ACTOR = "user"
-
 router = APIRouter(prefix="/api/v1")
-
-
-def _service(request: Request) -> Service:
-    svc: Service = request.app.state.service
-    return svc
 
 
 def candidate_dict(c: Candidate) -> dict[str, Any]:
@@ -241,7 +235,7 @@ class ScannerLinkBody(BaseModel):
 
 @router.get("/find")
 def find(request: Request, q: str | None = None) -> list[FindRow]:
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         rows = bq.find(svc.conn, q, now=svc.clock())
     return [FindRow.model_validate(find_row_dict(r)) for r in rows]
@@ -280,7 +274,7 @@ async def candidates(request: Request, include_weak: bool = False) -> CandidateL
 
 @router.post("/ble/claim")
 async def claim(request: Request, body: ClaimBody) -> ClaimResult:
-    svc = _service(request)
+    svc = get_service(request)
     identity = require_candidate(request.app.state.bluetooth, body.identity)
     new = body.new
     device_id, batch_id = await asyncio.to_thread(
@@ -296,39 +290,41 @@ async def claim(request: Request, body: ClaimBody) -> ClaimResult:
 
 
 @router.delete("/ble/identities/{identity_id}")
-def unclaim(request: Request, identity_id: int) -> BatchResult:
-    return BatchResult(batch_id=_service(request).unclaim_ble(ACTOR, identity_id))
+def unclaim(request: Request, identity_id: PathId) -> BatchResult:
+    return BatchResult(batch_id=get_service(request).unclaim_ble(ACTOR, identity_id))
 
 
 @router.post("/ble/hide")
 async def hide(request: Request, body: HideBody) -> HideResult:
     hidden = await hide_candidate(
-        _service(request), request.app.state.bluetooth, ACTOR, body.identity
+        get_service(request), request.app.state.bluetooth, ACTOR, body.identity
     )
     return HideResult.model_validate(hidden)
 
 
 @router.get("/ble/hidden")
 def hidden(request: Request) -> list[HiddenView]:
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         views = bq.hidden(svc.conn)
     return [HiddenView.model_validate(hidden_dict(h)) for h in views]
 
 
 @router.delete("/ble/hidden/{hidden_id}")
-def unhide(request: Request, hidden_id: int) -> BatchResult:
-    return BatchResult(batch_id=_service(request).unhide_ble(ACTOR, hidden_id))
+def unhide(request: Request, hidden_id: PathId) -> BatchResult:
+    return BatchResult(batch_id=get_service(request).unhide_ble(ACTOR, hidden_id))
 
 
 @router.get("/ble/scanners")
 def scanners(request: Request) -> list[ScannerView]:
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         views = bq.scanners(svc.conn)
     return [ScannerView.model_validate(scanner_dict(s)) for s in views]
 
 
 @router.put("/ble/scanners/{scanner_id}/device")
-def link_scanner(request: Request, scanner_id: int, body: ScannerLinkBody) -> BatchResult:
-    return BatchResult(batch_id=_service(request).link_scanner(ACTOR, scanner_id, body.device_id))
+def link_scanner(request: Request, scanner_id: PathId, body: ScannerLinkBody) -> BatchResult:
+    return BatchResult(
+        batch_id=get_service(request).link_scanner(ACTOR, scanner_id, body.device_id)
+    )

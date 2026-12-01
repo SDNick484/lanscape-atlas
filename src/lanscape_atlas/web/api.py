@@ -14,16 +14,15 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Path, Query, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field, TypeAdapter
 
-from lanscape_atlas.service import Service
 from lanscape_atlas.service import queries as q
 from lanscape_atlas.service.core import SHORT_TEXT_MAX
+from lanscape_atlas.web.common import ACTOR, PathId, QueryId, get_service
 from lanscape_atlas.web.deep_scan import start_deep_scan
 from lanscape_atlas.web.search import MAX_QUERY_LEN, search_all
 from lanscape_atlas.web.topology import (
-    MAX_ID,
     BatchResult,
     BodyId,
     LayoutBody,
@@ -36,22 +35,10 @@ from lanscape_atlas.web.topology import (
     TopologyGraph,
     add_link,
     create_placeholder,
-    save_layout,
     topology_graph,
 )
 
-ACTOR = "user"
-
 router = APIRouter(prefix="/api/v1")
-
-# MAX_ID: sqlite INTEGER range. Out of range -> 422, never an OverflowError 500.
-PathId = Annotated[int, Path(ge=1, le=MAX_ID)]
-QueryId = Annotated[int | None, Query(ge=1, le=MAX_ID)]
-
-
-def _service(request: Request) -> Service:
-    svc: Service = request.app.state.service
-    return svc
 
 
 # ------------------------------------------------------------------ bodies
@@ -225,7 +212,7 @@ def list_devices(
     ``total`` counts every match; ``next_offset`` is the ``offset`` of the next page, or
     ``null`` when ``items`` reaches the end.
     """
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         page = q.device_page(
             svc.conn,
@@ -244,12 +231,12 @@ def list_devices(
 
 @router.post("/devices/placeholder")
 def post_placeholder(request: Request, body: PlaceholderBody) -> PlaceholderResult:
-    return PlaceholderResult.model_validate(create_placeholder(_service(request), ACTOR, body))
+    return PlaceholderResult.model_validate(create_placeholder(get_service(request), ACTOR, body))
 
 
 @router.get("/devices/{device_id}")
 def get_device(request: Request, device_id: PathId) -> DeviceView:
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         view = q.get_device(svc.conn, device_id, window_min=svc.ip_match_window_min)
     return DeviceView.model_validate(view)
@@ -257,7 +244,7 @@ def get_device(request: Request, device_id: PathId) -> DeviceView:
 
 @router.patch("/devices/{device_id}")
 def patch_device(request: Request, device_id: PathId, body: PatchDeviceBody) -> BatchResult:
-    return BatchResult(batch_id=_service(request).update_device(ACTOR, device_id, body.fields))
+    return BatchResult(batch_id=get_service(request).update_device(ACTOR, device_id, body.fields))
 
 
 @router.delete("/devices/{device_id}")
@@ -266,18 +253,18 @@ def forget_device(request: Request, device_id: PathId) -> BatchResult:
 
     404 unknown device; 422 while it has links, Bluetooth identities or a linked scanner.
     """
-    return BatchResult(batch_id=_service(request).forget_device(ACTOR, device_id))
+    return BatchResult(batch_id=get_service(request).forget_device(ACTOR, device_id))
 
 
 @router.put("/devices/{device_id}/place")
 def set_place(request: Request, device_id: PathId, body: PlaceBody) -> BatchResult:
-    return BatchResult(batch_id=_service(request).set_place(ACTOR, device_id, body.name))
+    return BatchResult(batch_id=get_service(request).set_place(ACTOR, device_id, body.name))
 
 
 @router.post("/interfaces/{interface_id}/claim")
 def claim_interface(request: Request, interface_id: PathId, body: ClaimBody) -> BatchResult:
     return BatchResult(
-        batch_id=_service(request).claim_interface(ACTOR, interface_id, body.device_id)
+        batch_id=get_service(request).claim_interface(ACTOR, interface_id, body.device_id)
     )
 
 
@@ -288,7 +275,7 @@ def get_inbox(request: Request) -> list[DeviceSummary]:
     Act on them with ``PATCH /devices/{id}``, ``POST /interfaces/{id}/claim`` and
     ``DELETE /devices/{id}``, as on the page.
     """
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         rows = q.inbox(svc.conn, window_min=svc.ip_match_window_min)
     return [DeviceSummary.model_validate(r) for r in rows]
@@ -304,7 +291,7 @@ def search(
     ``{kind: "room", place_id, name}``; an exact IPv4 or full MAC ranks first, then names
     that start with the text. ``q`` is at most 100 characters (422 above); blank gives ``[]``.
     """
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         hits = search_all(svc.conn, q_, window_min=svc.ip_match_window_min)
     return _SEARCH_HITS.validate_python(hits)
@@ -329,7 +316,7 @@ def list_services(
     device_id: QueryId = None,
     port: Annotated[int | None, Query(ge=0, le=65535)] = None,
 ) -> list[ServiceView]:
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         rows = q.list_services(svc.conn, device_id, port)
     return [ServiceView.model_validate(r) for r in rows]
@@ -347,7 +334,7 @@ def list_changes(
     Pass the previous response's ``next_before`` as ``before`` for the next, older page;
     ``null`` means there is none.
     """
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         page = q.change_page(svc.conn, limit=limit, actor=actor, before=before)
     return ChangePage.model_validate(page)
@@ -355,7 +342,7 @@ def list_changes(
 
 @router.post("/changes/{batch_id}/undo")
 def undo(request: Request, batch_id: PathId) -> BatchResult:
-    return BatchResult(batch_id=_service(request).undo(ACTOR, batch_id))
+    return BatchResult(batch_id=get_service(request).undo(ACTOR, batch_id))
 
 
 # ------------------------------------------------------------------- links
@@ -363,12 +350,12 @@ def undo(request: Request, batch_id: PathId) -> BatchResult:
 
 @router.post("/links")
 def post_link(request: Request, body: LinkBody) -> LinkResult:
-    return LinkResult.model_validate(add_link(_service(request), ACTOR, body))
+    return LinkResult.model_validate(add_link(get_service(request), ACTOR, body))
 
 
 @router.delete("/links/{link_id}")
 def remove_link(request: Request, link_id: PathId) -> BatchResult:
-    return BatchResult(batch_id=_service(request).remove_link(ACTOR, link_id))
+    return BatchResult(batch_id=get_service(request).remove_link(ACTOR, link_id))
 
 
 # ---------------------------------------------------------------- topology
@@ -377,7 +364,7 @@ def remove_link(request: Request, link_id: PathId) -> BatchResult:
 @router.get("/topology")
 def get_topology(request: Request) -> TopologyGraph:
     """Nodes and deduplicated edges; see ``web.topology.topology_graph``."""
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         graph = topology_graph(svc.conn)
     return TopologyGraph.model_validate(graph)
@@ -385,8 +372,8 @@ def get_topology(request: Request) -> TopologyGraph:
 
 @router.put("/topology/layout")
 def put_layout(request: Request, body: LayoutBody) -> LayoutResult:
-    """Upsert saved node positions (``web.topology.save_layout``)."""
-    return LayoutResult(updated=save_layout(_service(request), body.positions))
+    """Upsert saved node positions (``Service.save_topology_layout``)."""
+    return LayoutResult(updated=get_service(request).save_topology_layout(body.positions))
 
 
 # -------------------------------------------------------------- collectors
@@ -395,7 +382,7 @@ def put_layout(request: Request, body: LayoutBody) -> LayoutResult:
 @router.get("/collectors")
 def list_collectors(request: Request) -> list[CollectorStatus]:
     """``collector_status`` rows; ``last_error`` is already redacted by the runner."""
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         rows = q.collector_status(svc.conn)
     return [CollectorStatus.model_validate(r) for r in rows]
