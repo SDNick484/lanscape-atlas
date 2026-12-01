@@ -6,8 +6,11 @@
   <meta name="color-scheme" content="light dark">
   <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false}'>
   <title>{% block title %}lanscape-atlas{% endblock %} · lanscape-atlas</title>
+  <script src="{{ root }}/static/theme.js"></script>
   <link rel="stylesheet" href="{{ root }}/static/app.css">
   <script src="{{ root }}/static/htmx.min.js" defer></script>
+  <link rel="manifest" href="{{ root }}/static/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="{{ root }}/static/icon-180.png">
 </head>
 <body hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'>
   <header class="top">
@@ -25,6 +28,11 @@
       <a href="{{ root }}{{ href }}"{% if nav == key %} aria-current="page"{% endif %}>{{ label }}</a>
       {%- endfor %}
     </nav>
+    <div class="theme-switch" role="radiogroup" aria-label="Theme">
+      {%- for value, label in [("system", "System"), ("light", "Light"), ("dark", "Dark")] %}
+      <label><input type="radio" name="theme" value="{{ value }}"{% if value == "system" %} checked{% endif %}><span>{{ label }}</span></label>
+      {%- endfor %}
+    </div>
   </header>
   <main>
     {% if flash %}<p class="flash {{ flash[0] }}" role="{{ 'alert' if flash[0] == 'error' else 'status' }}">{{ flash[1] }}</p>{% endif %}
