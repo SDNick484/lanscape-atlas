@@ -145,6 +145,9 @@ class BleAggregator:
         self._index: Mapping[Identity, int] = {}
         # Effective time of the last advert counted per claimed identity (replay dedupe).
         self._last_counted: dict[Identity, datetime] = {}
+        # Per device, the latest effective time already flushed to the database (before this
+        # process started). Seeded at start so a replay after a restart is not counted again.
+        self._flushed: dict[int, datetime] = {}
         self._buckets: dict[tuple[int, str, str], _Bucket] = {}
         # Both maps are ordered least- to most-recently heard.
         self._tracker: OrderedDict[Identity, _Seen] = OrderedDict()
@@ -157,6 +160,15 @@ class BleAggregator:
             self._tracker.pop(ident, None)
             self._candidates.pop(ident, None)
 
+    def seed_flushed(self, last_at_by_device: Mapping[int, datetime]) -> None:
+        """Record the latest advert time already stored per device (call once, at start).
+
+        Adverts at or before that time are replays of counted adverts and are not counted
+        again. A floor per device, not per identity: the sightings do not say which identity
+        a row came from, and a device rarely has more than one.
+        """
+        self._flushed = dict(last_at_by_device)
+
     def add(self, adv: Advert, at: datetime) -> None:
         """Count one advert heard at effective time ``at`` (see the module docstring)."""
         now = self._clock()
@@ -167,8 +179,11 @@ class BleAggregator:
         device_id = self._index.get(ident)
         if device_id is not None:
             last = self._last_counted.get(ident)
+            floor = self._flushed.get(device_id)
+            if floor is not None and (last is None or floor > last):
+                last = floor
             if last is not None and at <= last:
-                return  # a replay of an advert already counted
+                return  # a replay of an advert already counted (this run or a previous one)
             self._last_counted[ident] = at
             self._add_claimed(device_id, adv, at)
             return

@@ -11,7 +11,7 @@ from typing import Any
 
 from lanscape_atlas.observation import payload_digest
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 
 class _Connection(sqlite3.Connection):

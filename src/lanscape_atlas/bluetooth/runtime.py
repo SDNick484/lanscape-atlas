@@ -20,12 +20,17 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from lanscape_atlas.bluetooth.aggregator import BleAggregator, MinuteRow
+from lanscape_atlas.bluetooth.aggregator import (
+    BLE_MINUTE_FMT,
+    CANDIDATE_TTL,
+    BleAggregator,
+    MinuteRow,
+)
 from lanscape_atlas.bluetooth.match import Advert, Identity, hidden_digest
-from lanscape_atlas.clock import Clock
+from lanscape_atlas.clock import Clock, parse_iso
 from lanscape_atlas.collectors.bluetooth_ha import ClientStatus, HaBluetoothClient
 from lanscape_atlas.config import Settings
 from lanscape_atlas.events import EVENT_CHANGE_APPLIED, Event
@@ -87,6 +92,7 @@ class BluetoothRuntime:
         self._loop = asyncio.get_running_loop()
         self._running = True
         await self._reload_index()
+        await self._seed_flushed()
         if not self._subscribed:
             self._subscribed = True
             self._service.events.subscribe(EVENT_CHANGE_APPLIED, self._on_change)
@@ -156,6 +162,31 @@ class BluetoothRuntime:
             salt = bq.ble_salt(conn)
             hidden = frozenset(bq.hidden_digests(conn))
         return rows, salt, hidden
+
+    def _read_flushed(self) -> list[tuple[int, str]]:
+        """Worker thread: the latest stored ``last_at`` per device for the last 24 h."""
+        cutoff = (self._clock() - CANDIDATE_TTL).astimezone(UTC).strftime(BLE_MINUTE_FMT)
+        with self._service.lock:
+            rows = self._service.conn.execute(
+                "SELECT device_id, MAX(last_at) FROM ble_sighting WHERE minute >= ?"
+                " GROUP BY device_id",
+                (cutoff,),
+            ).fetchall()
+        return [(int(r[0]), str(r[1])) for r in rows]
+
+    async def _seed_flushed(self) -> None:
+        """Tell the aggregator what is already stored, so HA's first replay is not re-counted.
+
+        Without this a restart adds one advert to a minute that was already flushed: the
+        replayed advert is newer than nothing in memory. If the read fails, the replay can
+        double count once, which is logged rather than stopping Bluetooth.
+        """
+        try:
+            rows = await run_blocking(self._read_flushed)
+        except Exception:  # noqa: BLE001 - counting still works, only the replay is at risk
+            log.exception("could not read the stored Bluetooth sightings")
+            return
+        self.aggregator.seed_flushed({device: parse_iso(last) for device, last in rows})
 
     async def _reload_index(self) -> None:
         if not self._running:

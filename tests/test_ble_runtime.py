@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from lanscape_atlas.bluetooth.aggregator import MinuteRow
 from lanscape_atlas.bluetooth.match import Advert, Identity
 from lanscape_atlas.bluetooth.runtime import BluetoothRuntime
 from lanscape_atlas.collectors.bluetooth_ha import ClientStatus
@@ -515,3 +516,23 @@ def test_no_runtime_without_home_assistant(tmp_path: Path, db, clock) -> None:
 def test_runtime_built_with_home_assistant(settings: Settings, db, clock) -> None:
     app = create_app(settings, conn=db, clock=clock, start_background=False)
     assert isinstance(app.state.bluetooth, BluetoothRuntime)
+
+
+async def test_replay_after_restart_not_counted_again(
+    make_runtime, svc, make_device, clock
+) -> None:
+    """A restart re-seeds from the stored sightings: HA's replay of a flushed advert is ignored."""
+    dev = make_device()
+    svc.claim_ble("user", IDENT, device_id=dev)
+    stored = clock() - timedelta(minutes=2)
+    svc.upsert_scanners({SCANNER: None}, seen_at=clock())
+    svc.record_ble_minutes([MinuteRow(dev, SCANNER, "2025-12-31T23:58Z", -60, 1, stored)])
+    rt, client = make_runtime()
+    await rt.start()
+    try:
+        client.hear(advert(), stored)  # the first replay after the restart
+        client.hear(advert(rssi=-55), stored + timedelta(seconds=30))  # newer: counted
+        rows = rt.aggregator.drain_all()
+        assert [(r.adverts, r.last_at) for r in rows] == [(1, stored + timedelta(seconds=30))]
+    finally:
+        await rt.stop()

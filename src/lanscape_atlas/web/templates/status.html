@@ -25,6 +25,27 @@
   </tbody>
 </table>
 </div>
+{% if runs %}
+<h3>Last ingest run</h3>
+<div class="table-wrap">
+<table id="collector-runs">
+  <thead><tr><th>Collector</th><th>Run at</th><th>Created</th><th>Updated</th><th>Unattached</th><th>Dropped</th></tr></thead>
+  <tbody>
+  {% for r in runs %}
+  <tr id="run-{{ r.name }}">
+    <td>{{ r.name }}</td>
+    <td class="mono">{{ r.run_at|ts }}</td>
+    <td class="num">{{ r.run_created }}</td>
+    <td class="num">{{ r.run_updated }}</td>
+    <td class="num">{{ r.run_unattached }}</td>
+    <td class="num">{{ r.run_dropped }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted">Observations in the collector's last successful run. Unattached: still waiting to be matched to a device. Dropped: refused as unusable (no valid MAC or IPv4, or a bad timestamp).</p>
+{% endif %}
 {% if notify %}
 <h2>Notifications</h2>
 <div class="table-wrap">

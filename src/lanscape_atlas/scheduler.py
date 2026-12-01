@@ -169,14 +169,31 @@ class CollectorRunner:
             msg = f"{type(e).__name__}: {e}"
         return self.redact(msg)
 
-    def _record_ok(self, name: str) -> None:
+    def _record_ok(self, name: str, result: IngestResult | None = None) -> None:
+        """Mark a success; with ``result``, also keep that run's ingest counts (last run only)."""
+        now = self.clock()
+        counts: tuple[Any, ...] = (None,) * 5
+        if result is not None:
+            counts = (
+                iso(now),
+                result.created,
+                result.updated,
+                result.unattached,
+                result.dropped,
+            )
         with write_transaction(self.service.conn, self.service.lock) as conn:
             conn.execute(
-                "INSERT INTO collector_status(name, last_ok, consecutive_failures, next_run_at)"
-                " VALUES (?, ?, 0, NULL)"
+                "INSERT INTO collector_status(name, last_ok, consecutive_failures, next_run_at,"
+                " run_at, run_created, run_updated, run_unattached, run_dropped)"
+                " VALUES (?, ?, 0, NULL, ?, ?, ?, ?, ?)"
                 " ON CONFLICT(name) DO UPDATE SET last_ok = excluded.last_ok,"
-                " consecutive_failures = 0, next_run_at = NULL",
-                (name, iso(self.clock())),
+                " consecutive_failures = 0, next_run_at = NULL,"
+                " run_at = COALESCE(excluded.run_at, run_at),"
+                " run_created = COALESCE(excluded.run_created, run_created),"
+                " run_updated = COALESCE(excluded.run_updated, run_updated),"
+                " run_unattached = COALESCE(excluded.run_unattached, run_unattached),"
+                " run_dropped = COALESCE(excluded.run_dropped, run_dropped)",
+                (name, iso(now), *counts),
             )
 
     def _record_failure(self, c: Collector, error: str) -> None:
@@ -226,8 +243,16 @@ class CollectorRunner:
             return await self._fail(c, e, "failed")
         # Ingested: counts toward ending the startup hold on the offline sweep.
         self.ingestor.note_collector_run(c.name)
+        log.info(
+            "collector %s ingested: %d created, %d updated, %d unattached, %d dropped",
+            c.name,
+            result.created,
+            result.updated,
+            result.unattached,
+            result.dropped,
+        )
         try:
-            await run_blocking(self._record_ok, c.name)
+            await run_blocking(self._record_ok, c.name, result)
         except Exception as ex:  # noqa: BLE001
             log.error(
                 "could not record success of collector %s: %s", c.name, self._format_error(ex, c)

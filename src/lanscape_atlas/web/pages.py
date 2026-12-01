@@ -822,6 +822,13 @@ def status_page(
     now = svc.clock()
     with svc.lock:
         collectors = q.collector_status(svc.conn)
+        runs = [
+            dict(r)
+            for r in svc.conn.execute(
+                "SELECT name, run_at, run_created, run_updated, run_unattached, run_dropped"
+                " FROM collector_status WHERE run_at IS NOT NULL ORDER BY name"
+            ).fetchall()
+        ]
         counts = q.device_counts(svc.conn)
         scanners = bq.scanners(svc.conn)
         hidden = bq.hidden(svc.conn)
@@ -849,6 +856,7 @@ def status_page(
         {
             "nav": "status",
             "collectors": collectors,
+            "runs": runs,
             "counts": counts,
             "scanners": rows,
             "hidden": hidden,
