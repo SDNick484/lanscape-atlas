@@ -241,6 +241,45 @@ def live_server(tmp_path: Path, clock: FixedClock) -> Iterator[str]:
     conn.close()
 
 
+# Reports each ``securitypolicyviolation`` (in any document the page loads) to the test.
+_CSP_WATCH = """
+document.addEventListener('securitypolicyviolation', (e) => {
+  window.atlasCspReport(e.violatedDirective + ' ' + e.blockedURI + ' ' + e.sourceFile);
+});
+"""
+
+
+def _enforce_policy_quietly(pg: Any) -> None:
+    """Collect CSP violations in ``pg.csp_violations`` and make ``wait_for_function`` CSP-proof.
+
+    Playwright's ``wait_for_function`` evaluates its expression with ``eval``, which the
+    policy (rightly) forbids. A poll over ``evaluate``, which the policy does not touch,
+    stands in for it, so the pages run under the real policy.
+    """
+    violations: list[str] = []
+    pg.csp_violations = violations
+    pg.expose_function("atlasCspReport", lambda report: violations.append(report))
+    pg.add_init_script(_CSP_WATCH)
+
+    def wait_for_function(
+        expression: str, arg: Any = None, *, timeout: float | None = None, polling: Any = None
+    ) -> None:
+        deadline = time.monotonic() + (30.0 if timeout is None else timeout / 1000)
+        while True:
+            # Like Playwright: a function is called with ``arg``, anything else is the value.
+            probe = (
+                f"(arg) => {{ const v = ({expression});"
+                " return !!(typeof v === 'function' ? v(arg) : v); }"
+            )
+            if pg.evaluate(probe, arg):
+                return
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"wait_for_function timed out: {expression}")
+            pg.wait_for_timeout(50)
+
+    pg.wait_for_function = wait_for_function
+
+
 @pytest.fixture
 def page() -> Iterator[Any]:
     """A Playwright page. Skipped when Playwright or Chromium is unavailable, except
@@ -254,8 +293,12 @@ def page() -> Iterator[Any]:
                 pytest.fail(f"Playwright browser unavailable (LANSCAPE_BROWSER_TESTS set): {exc}")
             pytest.skip(f"Playwright browser unavailable: {exc}")
         pg = browser.new_page(viewport={"width": 1280, "height": 900})
+        _enforce_policy_quietly(pg)
         yield pg
+        violations: list[str] = pg.csp_violations
         browser.close()
+        # Every browser test doubles as a Content-Security-Policy check.
+        assert violations == [], "Content-Security-Policy violations: " + "; ".join(violations)
 
 
 @pytest.fixture

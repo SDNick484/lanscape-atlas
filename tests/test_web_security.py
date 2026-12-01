@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from conftest import FixedClock
+from helpers.plan import png_bytes
 from lanscape_atlas.config import Settings
 from lanscape_atlas.web.app import (
     REJECTED_HOSTS_LOGGED_MAX,
@@ -398,3 +401,140 @@ def test_origin_check_leaves_the_mcp_mount_to_its_own_check(
         r = c.post("/mcp", json=body, headers={**h, "Origin": "http://evil.example"})
         assert r.status_code == 403
         assert c.post("/mcp", json=body, headers=h).status_code == 200
+
+
+# ----------------------------------------------------------- security headers
+
+NAMES = (
+    "content-security-policy",
+    "x-content-type-options",
+    "referrer-policy",
+    "x-frame-options",
+)
+
+
+def _assert_headers(r: Any) -> str:
+    for name in NAMES:
+        assert name in r.headers, (name, r.status_code)
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["referrer-policy"] == "same-origin"
+    assert r.headers["x-frame-options"] == "DENY"
+    csp: str = r.headers["content-security-policy"]
+    assert "default-src 'self'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert "unsafe-inline" not in csp and "unsafe-eval" not in csp
+    return csp
+
+
+@pytest.mark.parametrize(
+    "path, status",
+    [
+        ("/", 200),
+        ("/floorplan", 200),
+        ("/topology", 200),
+        ("/static/app.css", 200),
+        ("/static/htmx.min.js", 200),
+        ("/docs", 200),
+        ("/no-such-page", 404),  # the HTML error page
+        ("/devices/999999", 404),
+        ("/api/v1/devices", 200),
+        ("/api/v1/devices/999999", 404),  # a JSON error
+        ("/api/v1/devices?limit=zero", 422),
+        ("/topology/data", 200),
+    ],
+)
+def test_every_response_carries_the_security_headers(
+    tmp_path: Path, db: sqlite3.Connection, clock: FixedClock, path: str, status: int
+) -> None:
+    app = _app(tmp_path, db, clock, allowed_hosts=("testserver",))
+    with TestClient(app) as c:
+        r = c.get(path)
+        assert r.status_code == status, r.text
+        _assert_headers(r)
+
+
+def test_headers_on_refusals_and_the_mcp_mount(
+    tmp_path: Path, db: sqlite3.Connection, clock: FixedClock
+) -> None:
+    app = _app(tmp_path, db, clock, token=TOKEN, allowed_hosts=("testserver",))
+    with TestClient(app) as c:
+        for r in (
+            c.get("/api/v1/devices"),  # 401, no token
+            c.get("/", headers={"Host": "evil.example"}),  # 421 from the host check
+            c.post("/api/v1/changes/1/undo", headers={**AUTH, "Origin": "http://evil.example"}),
+            c.post("/mcp", json={}, headers=AUTH),  # whatever the MCP layer answers
+            c.delete("/mcp", headers=AUTH),
+        ):
+            _assert_headers(r)
+        assert c.get("/api/v1/devices").status_code == 401
+        assert c.get("/", headers={"Host": "evil.example"}).status_code == 421
+        init = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "0"},
+            },
+        }
+        accept = {**AUTH, "Accept": "application/json, text/event-stream"}
+        r = c.post("/mcp", json=init, headers=accept)
+        assert r.status_code == 200
+        _assert_headers(r)
+
+
+def test_policy_has_no_inline_allowance_and_the_docs_page_may_use_data_images(
+    tmp_path: Path, db: sqlite3.Connection, clock: FixedClock
+) -> None:
+    app = _app(tmp_path, db, clock, allowed_hosts=("testserver",))
+    with TestClient(app) as c:
+        page = _assert_headers(c.get("/"))
+        docs = _assert_headers(c.get("/docs"))
+        assert "data:" not in page and "img-src" not in page
+        assert "img-src 'self' data:" in docs
+        assert docs.replace("; img-src 'self' data:", "") == page
+        # Pages are served by templates that may not carry inline script or style.
+        for path in ("/", "/inbox", "/topology", "/floorplan", "/status", "/history", "/find"):
+            html = c.get(path).text
+            assert not re.search(r"<style|\sstyle=|\son[a-z]+=", html), path
+            assert not re.search(r"<script(?![^>]*(\bsrc=|application/json))", html), path
+
+
+def test_plan_image_keeps_its_own_stricter_headers(
+    tmp_path: Path, db: sqlite3.Connection, clock: FixedClock
+) -> None:
+    app = _app(tmp_path, db, clock, allowed_hosts=("testserver",))
+    with TestClient(app) as c:
+        assert c.get("/topology").status_code == 200
+        h = {"X-CSRF-Token": c.cookies.get("atlas_csrf", "")}
+        files = {"file": ("p.png", png_bytes(100, 80), "image/png")}
+        assert c.post("/floorplan/plan", files=files, headers=h, follow_redirects=False)
+        r = c.get("/floorplan/plan.png")
+        assert r.status_code == 200
+        assert r.headers["content-security-policy"] == (
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        )
+        assert r.headers.get_list("content-security-policy") == [
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        ]
+        assert r.headers["x-content-type-options"] == "nosniff"
+        assert r.headers.get_list("x-content-type-options") == ["nosniff"]
+        assert r.headers["referrer-policy"] == "same-origin"
+        assert r.headers["x-frame-options"] == "DENY"
+
+
+def test_unhandled_exception_answers_500_with_the_headers(
+    tmp_path: Path, db: sqlite3.Connection, clock: FixedClock
+) -> None:
+    app = _app(tmp_path, db, clock, allowed_hosts=("testserver",))
+
+    @app.get("/boom")
+    def boom() -> None:
+        raise RuntimeError("test")
+
+    # Starlette answers an unexpected error outside the middleware stack.
+    with TestClient(app, raise_server_exceptions=False) as c:
+        r = c.get("/boom")
+        assert r.status_code == 500 and r.text == "Internal Server Error"
+        _assert_headers(r)

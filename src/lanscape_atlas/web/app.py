@@ -37,9 +37,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Route
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from lanscape_atlas.bluetooth.runtime import BluetoothRuntime
 from lanscape_atlas.clock import Clock, utcnow
@@ -226,6 +227,12 @@ async def _validation_error(request: Request, exc: Exception) -> Response:
         return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
 
 
+async def _server_error(request: Request, exc: Exception) -> Response:
+    """Any other exception: Starlette's outermost layer answers, outside the middleware, so
+    this response carries the security headers itself. The error is still logged."""
+    return PlainTextResponse("Internal Server Error", status_code=500, headers=SECURITY_HEADERS)
+
+
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
 _WILDCARD_BINDS = ("", "0.0.0.0", "::")
 
@@ -349,6 +356,55 @@ class HostAllowlistMiddleware:
                 await response(scope, receive, send)
                 return
         await self.app(scope, receive, send)
+
+
+# Sent on every response. Names from the LAN (mDNS, SSDP, Bluetooth, hostnames) are shown on
+# every page, so a missed escape must not become script: scripts and styles come only from
+# /static (there are no inline scripts or style attributes; the one JSON block in the floor
+# plan page is data, not script). ``default-src`` also covers fetch/EventSource (``connect-src``).
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; base-uri 'none'; form-action 'self'; "
+        "frame-ancestors 'none'; object-src 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    # Not "no-referrer": with it Chromium sends "Origin: null" on a same-origin form post,
+    # which OriginCheckMiddleware refuses. "same-origin" sends nothing to other sites.
+    "Referrer-Policy": "same-origin",
+    "X-Frame-Options": "DENY",  # older browsers; CSP frame-ancestors is the real control
+}
+# The vendored Swagger UI stylesheet embeds small images as data: URIs.
+API_DOCS_CSP = SECURITY_HEADERS["Content-Security-Policy"] + "; img-src 'self' data:"
+
+
+class SecurityHeadersMiddleware:
+    """Adds ``SECURITY_HEADERS`` to every HTTP response, whatever produced it.
+
+    A header a handler already set is kept: the floor plan image sends its own, stricter
+    ``Content-Security-Policy``. Being outermost it also covers the 401, 403 and 421
+    answers of the middleware inside it.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        extra = dict(SECURITY_HEADERS)
+        if _route_path(scope) == "/docs":
+            extra["Content-Security-Policy"] = API_DOCS_CSP
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in extra.items():
+                    if name not in headers:
+                        headers[name] = value
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -553,9 +609,11 @@ def create_app(
     host_patterns = allowed_host_patterns(settings)
     if host_patterns is not None:
         app.add_middleware(HostAllowlistMiddleware, patterns=host_patterns)
+    app.add_middleware(SecurityHeadersMiddleware)  # outermost: every response, errors included
 
     # Handlers are picked by the exception's most specific class: the domain errors answer
     # 404 and 422, the bare KeyError and ValueError behind them are logged 500s.
+    app.add_exception_handler(Exception, _server_error)
     app.add_exception_handler(NotFound, _domain_error)
     app.add_exception_handler(Invalid, _domain_error)
     app.add_exception_handler(OverflowError, _domain_error)
