@@ -571,7 +571,7 @@ class UndoMixin(ServiceCore):
         if ch.entity != "floor_plan":
             raise RuntimeError(f"cannot undo a row replacement on {ch.entity!r}")
         current = self._snapshot(ch.entity, ch.entity_id)
-        row = {**_FLOOR_PLAN_V5_DEFAULTS, **ch.old}
+        row = ch.old  # a replacement exists only since v5, so the snapshot has every column
         cols = [c for c in _ROW_COLUMNS[ch.entity] if c != "id"]
         self.conn.execute(
             f"UPDATE {ch.entity} SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?",

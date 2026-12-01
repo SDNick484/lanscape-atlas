@@ -800,6 +800,68 @@ async def test_prune_job_failing_observation_prune_still_prunes_ble(
     assert "observation prune failed" in caplog.text
 
 
+async def test_prune_job_prunes_history_last_and_only_when_set(runner, svc, monkeypatch) -> None:
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(svc, "prune_observations", lambda d: calls.append(("obs", d)) or 0)
+    monkeypatch.setattr(svc, "prune_ble", lambda d: calls.append(("ble", d)) or 0)
+    monkeypatch.setattr(svc, "expire_uncurated_devices", lambda d: calls.append(("dev", d)) or 0)
+    monkeypatch.setattr(svc, "prune_closed_leases", lambda d: calls.append(("lease", d)) or 0)
+    monkeypatch.setattr(svc, "prune_services", lambda d: calls.append(("svc", d)) or 0)
+    monkeypatch.setattr(svc, "prune_history", lambda d: calls.append(("history", d)) or 0)
+    await scheduler_mod._prune_job(svc, 3, 14, 30, 30, 30, 365)
+    assert calls == [
+        ("obs", 3),
+        ("ble", 14),
+        ("dev", 30),
+        ("lease", 30),
+        ("svc", 30),
+        ("history", 365),
+    ]
+    calls.clear()
+    await scheduler_mod._prune_job(svc, 3, 14, 30, 30, 30, 0)  # 0 keeps the whole log
+    assert ("history", 0) not in calls and [c[0] for c in calls][-1] == "svc"
+
+
+async def test_prune_job_passes_the_history_setting(tmp_path, runner, svc, monkeypatch) -> None:
+    calls: list[int] = []
+    monkeypatch.setattr(svc, "prune_history", lambda d: calls.append(d) or 0)
+    s = Settings(data_dir=tmp_path, history_retention_days=120)
+    sched = await start_scheduler(s, runner, [], svc)
+    sched.pause()  # the test drives the job functions; the scheduler must not too
+    try:
+        j = sched.get_job("prune")
+        await j.func(*j.args)
+        assert calls == [120]
+    finally:
+        await stop_scheduler(sched, [], runner)
+
+
+async def test_prune_job_history_failure_is_logged_and_does_not_raise(
+    runner, svc, monkeypatch, caplog
+) -> None:
+    def boom(_d):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(svc, "prune_history", boom)
+    await scheduler_mod._prune_job(svc, 3, 14, history_days=365)  # must not raise
+    assert "change-log prune failed" in caplog.text
+
+
+async def test_prune_job_earlier_failures_do_not_stop_the_history_prune(
+    runner, svc, monkeypatch
+) -> None:
+    calls: list[int] = []
+
+    def boom(_d):
+        raise RuntimeError("db gone")
+
+    monkeypatch.setattr(svc, "prune_observations", boom)
+    monkeypatch.setattr(svc, "prune_services", boom)
+    monkeypatch.setattr(svc, "prune_history", lambda d: calls.append(d) or 0)
+    await scheduler_mod._prune_job(svc, 3, 14, 0, 0, 30, 365)
+    assert calls == [365]
+
+
 async def test_prune_job_swallows_errors(settings, runner, svc, monkeypatch) -> None:
     def boom(_d):
         raise RuntimeError("db gone")

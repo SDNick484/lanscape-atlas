@@ -338,13 +338,15 @@ async def _prune_job(
     device_days: int = 0,
     lease_days: int = 0,
     service_days: int = 0,
+    history_days: int = 0,
 ) -> None:
     """Nightly prune; each prune runs even if another fails.
 
-    ``device_days``, ``lease_days`` and ``service_days`` are the expiry settings
-    (``Settings.uncurated_device_retention_days`` and friends); ``0`` skips that rule.
-    Devices go first, so the leases and services of a forgotten device leave with it
-    (logged), and the other two only see what remains.
+    ``device_days``, ``lease_days``, ``service_days`` and ``history_days`` are the expiry
+    settings (``Settings.uncurated_device_retention_days`` and friends); ``0`` skips that
+    rule. Devices go first, so the leases and services of a forgotten device leave with it
+    (logged), and the other two only see what remains. The change log goes last, so
+    tonight's own batch from the device expiry is never a candidate.
     """
     try:
         n = await run_blocking(service.prune_observations, days)
@@ -374,6 +376,12 @@ async def _prune_job(
             log.info("pruned %d services not seen for %d days", n, service_days)
         except Exception:  # noqa: BLE001
             log.exception("stale service prune failed")
+    if history_days:
+        try:
+            n = await run_blocking(service.prune_history, history_days)
+            log.info("pruned %d change-log batches older than %d days", n, history_days)
+        except Exception:  # noqa: BLE001
+            log.exception("change-log prune failed")
 
 
 async def _presence_job(ingestor: Ingestor) -> None:
@@ -441,6 +449,7 @@ async def start_scheduler(
             settings.uncurated_device_retention_days,
             settings.closed_lease_retention_days,
             settings.service_retention_days,
+            settings.history_retention_days,
         ],
         id="prune",
         name="prune",

@@ -18,6 +18,10 @@ uncurated_device_retention_days = 30
 closed_lease_retention_days = 30
 # A service row (port) is deleted this long after the scanner last saw it open.
 service_retention_days = 30
+# How long History keeps a change, and so how long it can be undone. Days; 0 keeps
+# everything. Whole batches older than this are deleted nightly, oldest first; a batch that
+# a newer undo points at is kept.
+history_retention_days = 365
 ip_match_window_min = 10
 # api_token = ""
 # The app (pages, /api, /mcp) only accepts these Host headers (plus localhost and

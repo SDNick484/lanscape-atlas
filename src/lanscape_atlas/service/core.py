@@ -38,6 +38,9 @@ WRITE_ACTORS = frozenset({"user", "claude", "system"})
 # Most devices one nightly expiry run forgets, so the batch (one change row per device,
 # interface and service) cannot bury History; a backlog drains over the following nights.
 EXPIRE_DEVICES_PER_RUN = 100
+# Most batches ``prune_history`` deletes in one run, so a first run on a large log does
+# not hold the write lock for long; the rest go on the following nights.
+PRUNE_HISTORY_BATCHES_PER_RUN = 5000
 # Devices expire_uncurated_devices may forget: never curated (nothing a person or Claude
 # wrote, no placement) and not seen since the cutoff (bound twice, as ?). A saved topology
 # position is deliberately not checked: the first drag in the topology view pins every node.
@@ -89,6 +92,12 @@ _FLOOR_PLAN_COLUMNS = (
     "width_mm",
     "units",
 )
+# Compatibility with change rows written by older versions (the pre-v5 plan upload below,
+# floor_plan snapshots without these columns, device snapshots without ``roaming`` or
+# ``notify_presence``) stays while such a batch can still be in History: a database that
+# keeps its log (``history_retention_days = 0``) holds them for ever, and one that prunes
+# holds them for that many days after the schema change reached it. Remove it with a
+# migration that rewrites those rows, not by waiting.
 # Columns added by schema v5: a floor_plan snapshot logged before v5 lacks them, so
 # re-inserting one (redo of an undone pre-v5 upload) fills these in (cf. ``roaming``).
 _FLOOR_PLAN_V5_DEFAULTS: dict[str, Any] = {"width_mm": None, "units": "imperial"}
@@ -853,6 +862,65 @@ class ServiceCore:
         with self._write_txn():
             cur = self.conn.execute("DELETE FROM observation WHERE seen_at < ?", (cutoff,))
         return cur.rowcount
+
+    def prune_history(
+        self, older_than_days: int, *, limit: int = PRUNE_HISTORY_BATCHES_PER_RUN
+    ) -> int:
+        """Delete change-log batches older than ``older_than_days``; returns how many.
+
+        ``0`` days means keep everything. A batch goes whole (its ``change`` rows and the
+        ``batch`` row), never half. Not logged and not published: it is the log itself.
+
+        What may go, and why undo still behaves the same for what stays:
+
+        * Only a prefix of the log, by batch id. Undoing batch T asks about batches
+          *later* than T (``UndoConflict``, the live filter, the placement check); it never
+          reads an earlier one. So deleting everything before the first batch that is
+          inside the window cannot change what any remaining batch can or cannot do,
+          whereas deleting a later batch could hide a conflict. The cut is the lowest id
+          whose ``at`` is inside the window, not each batch's own age, so a clock that
+          stepped back cannot leave a hole in the middle.
+        * Never a batch that a remaining batch undoes, nor, transitively, one that batch
+          undoes (``undoes_batch_id`` is a foreign key and the chain's depth and root
+          decide whether the batch is live). Such a batch is already undone, so it is not
+          undoable itself; it stays only as the target.
+        * Never the newest batch, so a batch id is not reused: a client's ``based_on``
+          token and an open History page compare ids.
+
+        At most ``limit`` batches a run, oldest first; the rest go on later nights.
+        """
+        self._check_days(older_than_days)
+        if older_than_days == 0:
+            return 0
+        cutoff = iso(self.clock() - timedelta(days=older_than_days))
+        with self._write_txn():
+            newest = self.conn.execute("SELECT MAX(id) FROM batch").fetchone()[0]
+            if newest is None:
+                return 0
+            first_kept = self.conn.execute(
+                "SELECT MIN(id) FROM batch WHERE at >= ?", (cutoff,)
+            ).fetchone()[0]
+            boundary = int(newest if first_kept is None else first_kept)
+            ids = [
+                int(r[0])
+                for r in self.conn.execute(
+                    "WITH RECURSIVE keep(id) AS ("
+                    " SELECT undoes_batch_id FROM batch"
+                    "  WHERE id >= :boundary AND undoes_batch_id IS NOT NULL"
+                    " UNION"
+                    " SELECT b.undoes_batch_id FROM batch b JOIN keep k ON b.id = k.id"
+                    "  WHERE b.undoes_batch_id IS NOT NULL)"
+                    " SELECT id FROM batch WHERE id < :boundary"
+                    " AND id NOT IN (SELECT id FROM keep) ORDER BY id LIMIT :limit",
+                    {"boundary": boundary, "limit": limit},
+                )
+            ]
+            for start in range(0, len(ids), 500):
+                chunk = ids[start : start + 500]
+                marks = ",".join("?" for _ in chunk)
+                self.conn.execute(f"DELETE FROM change WHERE batch_id IN ({marks})", chunk)
+                self.conn.execute(f"DELETE FROM batch WHERE id IN ({marks})", chunk)
+        return len(ids)
 
     def _restore_source(
         self, entity: str, entity_id: int, field: str, actor: str | None, set_at: str | None

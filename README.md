@@ -31,6 +31,8 @@ ranges, not a real network.
   See [Topology](#topology) below.
 - **History** of every change, grouped by batch, with per-batch **Undo**. It shows 50
   batches a page (a batch is never split across pages) and says how many there are.
+  Batches older than `history_retention_days` (a year by default) are deleted nightly;
+  see [History retention](#history-retention).
 - **Status** page with collector health and counts, and each collector's ingest counts (created, updated, unattached, dropped) from its last successful run.
 - **HTTP API** under `/api/v1` (OpenAPI via FastAPI) and an **MCP server** at `/mcp`
   in the same process. The API description is at `/docs` (Swagger UI, served from the
@@ -851,6 +853,7 @@ point.
 | `uncurated_device_retention_days` | `30` | Days after last seen that a never-curated device is forgotten, checked nightly; `0` never. See [Expiry of old inventory](#expiry-of-old-inventory) |
 | `closed_lease_retention_days` | `30` | Days a closed IP lease is kept after it was last seen; `0` never |
 | `service_retention_days` | `30` | Days after last seen that a service (port) row is dropped; `0` never |
+| `history_retention_days` | `365` | Days of change log (History) kept, pruned nightly; a batch older than this can no longer be undone. `0` keeps everything. See [History retention](#history-retention) |
 | `ip_match_window_min` | `10` | Window for correlating an IP-only sighting to a known device |
 | `api_token` | unset | Static bearer token required for `/api` and `/mcp` |
 | `allowed_hosts` | `[]` | Extra `Host` headers the app accepts (with or without `api_token`) |
@@ -913,7 +916,7 @@ the sweep by at most one grace period.
 
 Values are checked when the file loads and an out-of-range one stops startup with a
 message naming the key: `bind_port` 1 to 65535; `observation_retention_days` and
-`ip_match_window_min` at least 1; the three retention keys above at least 0; `interval_s` at least 1; `timeout_s` above 0.
+`ip_match_window_min` at least 1; the four retention keys above at least 0; `interval_s` at least 1; `timeout_s` above 0.
 
 A key that is not recognised (a typo, or one from an older release) does not stop
 startup. Atlas logs one warning per key naming the key and its table, e.g.
@@ -946,6 +949,29 @@ device*). At most 100 devices are forgotten per night so a first run on a large 
 does not bury History; the rest go on the following nights. Leases and services are
 collector data like observations and are deleted without a History entry. The defaults
 are conservative: with the nightly scan a live service is seen again within a day.
+
+### History retention
+
+History (every change and its **Undo**) is bounded too. The nightly prune deletes batches
+older than `history_retention_days` (default `365`; `0` keeps everything), oldest first, at
+most 5000 a night. A batch goes whole, with all of its changes, and is no longer listed or
+undoable. Nothing else changes: the devices, rooms and plan are as they are.
+
+What the prune keeps, so that Undo of everything still listed behaves exactly as before:
+
+- Only the oldest part of the log goes. Undo asks whether a *later* batch touched the same
+  things, never an earlier one, so removing the start of the log cannot hide a conflict;
+  removing a batch from the middle could. The cut is the first batch inside the window, so a
+  clock that was set back cannot leave a hole.
+- A batch that a remaining **Undo** batch points at stays, and so does the one that batch
+  points at in turn: they are the other half of an undo and its redo, and already undone.
+- The newest batch always stays, so batch numbers are never reused.
+
+The prune is not itself a History entry, and the device expiry's batch for the night is
+written before it runs. Undo keeps working for databases that began on older versions of
+the schema (a plan uploaded before scale and units existed, a device deleted before the
+roaming and presence flags existed) for as long as such a batch is in History, which is why
+that code is still there.
 
 ### `allowed_hosts`
 
