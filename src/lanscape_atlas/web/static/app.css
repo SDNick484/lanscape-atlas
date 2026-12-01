@@ -281,6 +281,12 @@ form.inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .fp-group ul { list-style: none; margin: 0; padding: 0; }
 .fp-item { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; cursor: grab; touch-action: none; user-select: none; }
 .fp-item:hover { background: var(--bg); }
+.fp-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.fp-item.fp-carrying { background: var(--node); box-shadow: inset 3px 0 0 var(--accent); }
+.fp-carry-pt { fill: var(--accent); stroke: var(--surface); stroke-width: 3; vector-effect: non-scaling-stroke; pointer-events: none; }
+.fp-view .fp-carry-pt { stroke-width: calc(3px / var(--fp-zoom, 1)); }
+#fp-carry label { margin-right: 6px; }
+#fp-carry-pos { white-space: nowrap; }
 .fp-item.fp-heard-only { cursor: default; touch-action: auto; }
 .fp-item.offline .fp-name { color: var(--muted); }
 .fp-item .fp-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }

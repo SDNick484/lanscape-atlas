@@ -8,6 +8,11 @@
  *   POST /topology/placeholder       {name, type}
  * and searches with GET /topology/search?q= (ranked {device_id, name, type}).
  *
+ * Selecting two devices without a pointer: Enter in the search box picks a result and
+ * makes it the only selection; Shift+Enter (or the "Add to selection" button, or a
+ * Shift-click on a result) adds it to the selection instead, so "Connect selected" is
+ * reachable from the keyboard.
+ *
  * Everything from the server is untrusted: the DOM is built with textContent
  * only (graph labels are drawn on the canvas by Cytoscape, never as HTML).
  * The Cytoscape instance is exposed as window.atlasCy for debugging and tests.
@@ -30,6 +35,7 @@
   var statusEl = document.getElementById("topo-status");
   var panel = document.getElementById("topo-panel");
   var connectBtn = document.getElementById("topo-connect");
+  var addSelBtn = document.getElementById("topo-add-selection");
   var deleteBtn = document.getElementById("topo-delete");
   var cy = null;
 
@@ -356,6 +362,7 @@
     var nodes = selectedNodes();
     var edges = selectedEdges();
     connectBtn.disabled = nodes.length !== 2;
+    updateAddSelection();
     var one = edges.length === 1 ? edges[0] : null;
     deleteBtn.disabled = !(one && one.data("manual") === true);
     deleteBtn.title = one && one.data("manual") !== true
@@ -530,8 +537,23 @@
   var searchTimer = null;
   var searchSeq = 0;
   var searchActive = -1;
+  // The device the "Add to selection" button acts on: the highlighted result, else the
+  // top one, else the last one picked. Cleared when the query changes.
+  var searchCandidate = null;
 
-  function searchOptions() { return searchList ? searchList.children : []; }
+  // Only real options: the "No matches" row is a presentation item, not an option.
+  function searchOptions() { return searchList ? searchList.querySelectorAll("[role=option]") : []; }
+
+  function setCandidate(deviceId) {
+    searchCandidate = isId(deviceId) ? deviceId : null;
+    updateAddSelection();
+  }
+
+  function updateAddSelection() {
+    if (!addSelBtn) { return; }
+    var node = cy && searchCandidate !== null ? cy.getElementById(nodeKey(searchCandidate)) : null;
+    addSelBtn.disabled = !(node && node.nonempty() && !node.selected());
+  }
 
   function closeSearch() {
     if (!searchList) { return; }
@@ -550,6 +572,7 @@
     }
     searchInput.setAttribute("aria-activedescendant", opts[searchActive].id);
     opts[searchActive].scrollIntoView({ block: "nearest" });
+    setCandidate(Number(opts[searchActive].getAttribute("data-device-id")));
   }
 
   function renderResults(results) {
@@ -557,6 +580,7 @@
     searchActive = -1;
     searchInput.removeAttribute("aria-activedescendant");
     var shown = 0;
+    var first = null;
     results.forEach(function (r) {
       if (!r || !isId(r.device_id)) { return; }
       var li = document.createElement("li");
@@ -577,9 +601,10 @@
       // mousedown, not click: runs before the input's blur can close the list.
       li.addEventListener("mousedown", function (ev) {
         ev.preventDefault();
-        pickResult(r.device_id);
+        pickResult(r.device_id, ev.shiftKey);
       });
       searchList.appendChild(li);
+      if (first === null) { first = r.device_id; }
       shown += 1;
     });
     if (!shown) {
@@ -591,6 +616,7 @@
     }
     searchList.hidden = false;
     searchInput.setAttribute("aria-expanded", "true");
+    setCandidate(first);
   }
 
   function runSearch() {
@@ -608,7 +634,8 @@
     });
   }
 
-  function pickResult(deviceId) {
+  // add: keep what is already selected and add this device to it (Shift+Enter).
+  function pickResult(deviceId, add) {
     closeSearch();
     if (!cy) { return; }
     var node = cy.getElementById(nodeKey(deviceId));
@@ -617,9 +644,20 @@
       return;
     }
     searchInput.value = node.data("label");
-    cy.elements().unselect();
+    if (add) {
+      cy.edges(":selected").unselect();  // Connect and Delete act on one kind at a time
+    } else {
+      cy.elements().unselect();
+    }
     node.select();
     showPanel(node);
+    setCandidate(deviceId);
+    var count = selectedNodes().length;
+    setStatus(
+      (add ? "Added " : "Selected ") + node.data("label") + (add ? " to the selection" : "") + ". " +
+      count + (count === 1 ? " device" : " devices") + " selected" +
+      (count === 2 ? ": Connect selected is ready." : ".")
+    );
     // Pan explicitly: `center: {eles}` would centre the node's box including its label.
     var zoom = Math.min(cy.maxZoom(), Math.max(cy.zoom(), 1.5));
     var pos = node.position();
@@ -645,7 +683,7 @@
       var opts = searchOptions();
       var opt = open && opts.length ? opts[searchActive >= 0 ? searchActive : 0] : null;
       var id = opt ? Number(opt.getAttribute("data-device-id")) : 0;
-      if (isId(id)) { pickResult(id); }
+      if (isId(id)) { pickResult(id, ev.shiftKey); }
     } else if (ev.key === "Escape") {
       if (open) { ev.preventDefault(); closeSearch(); }
     }
@@ -654,6 +692,7 @@
   function initSearch() {
     if (!searchInput || !searchList) { return; }
     searchInput.addEventListener("input", function () {
+      setCandidate(null);
       if (searchTimer !== null) { clearTimeout(searchTimer); }
       searchTimer = setTimeout(runSearch, SEARCH_DELAY_MS);
     });
@@ -707,6 +746,14 @@
 
   connectBtn.addEventListener("click", onConnect);
   deleteBtn.addEventListener("click", onDelete);
+  if (addSelBtn) {
+    addSelBtn.addEventListener("click", function () {
+      if (searchCandidate === null) { return; }
+      pickResult(searchCandidate, true);
+      // The button is now disabled: carry on at the next step, Connect, when it is ready.
+      (connectBtn.disabled ? searchInput : connectBtn).focus();
+    });
+  }
   document.getElementById("topo-fit").addEventListener("click", function () {
     if (cy) { cy.fit(undefined, 30); }
   });
