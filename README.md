@@ -245,6 +245,11 @@ installer's own pre-upgrade copy covers `atlas.db` only).
 Schema v5 (blank plans and scale) rebuilds the `floor_plan` table on start; an existing
 plan keeps its image, has no scale and shows imperial units until you change them. Schema v6 adds the
 `plan_shape` table for drawn walls, doors, furniture and labels; nothing existing changes.
+Schema v8 rebuilds the `observation` table on start so that duplicate detection uses a 16-byte
+digest of each payload instead of an index holding a second copy of it. Existing observations
+are kept. The rebuild takes a moment on a large table, and the file only shrinks after a
+`VACUUM` (for example `sqlite3 atlas.db VACUUM` with the service stopped); until then, new
+observations reuse the freed pages.
 
 ## Backup and restore
 

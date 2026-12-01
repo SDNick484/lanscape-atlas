@@ -30,7 +30,7 @@ from lanscape_atlas.clock import Clock, iso, parse_iso
 from lanscape_atlas.events import EVENT_FIRST_SEEN, EVENT_OFFLINE, EVENT_ONLINE, Event, EventBus
 from lanscape_atlas.ingest.naming import HINT_SOURCE, clean_name, is_junk_hostname, pick_name
 from lanscape_atlas.netutil import is_random_mac, normalize_mac, valid_ipv4
-from lanscape_atlas.observation import Observation
+from lanscape_atlas.observation import Observation, payload_digest
 from lanscape_atlas.oui import OuiDB
 from lanscape_atlas.service import Service
 
@@ -211,9 +211,11 @@ class Ingestor:
             run.dropped += 1
             log.debug("dropped %s observation: %s", obs.source, reason)
             return
+        payload = obs.to_json()
         cur = self.conn.execute(
-            "INSERT OR IGNORE INTO observation(source, seen_at, payload) VALUES (?, ?, ?)",
-            (obs.source, iso(obs.seen_at), obs.to_json()),
+            "INSERT OR IGNORE INTO observation(source, seen_at, payload, digest)"
+            " VALUES (?, ?, ?, ?)",
+            (obs.source, iso(obs.seen_at), payload, payload_digest(payload)),
         )
         if cur.rowcount == 0:
             return  # already stored (this call or an earlier one)
