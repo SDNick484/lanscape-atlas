@@ -1,0 +1,400 @@
+{
+  "status": 200,
+  "body": {
+    "items": [
+      {
+        "id": 67,
+        "batch_id": 15,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "ble_scanner",
+        "entity_id": 1,
+        "field": "device_id",
+        "old_value": null,
+        "new_value": 1
+      },
+      {
+        "id": 66,
+        "batch_id": 14,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "ble_hidden",
+        "entity_id": 1,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "digest": "82fcf05d9c19e93abc9c7ce7646b2e53beda2ab5cf7de61b0d15e5e9fd9bbe1b",
+          "hidden_at": "2026-01-01T00:00:00Z",
+          "id": 1,
+          "label": "Neighbour tag"
+        }
+      },
+      {
+        "id": 65,
+        "batch_id": 13,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "ble_identity",
+        "entity_id": 2,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "created_at": "2026-01-01T00:00:00Z",
+          "device_id": 7,
+          "id": 2,
+          "kind": "address",
+          "value": "00:00:5e:00:53:07"
+        }
+      },
+      {
+        "id": 64,
+        "batch_id": 12,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "ble_identity",
+        "entity_id": 1,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "created_at": "2026-01-01T00:00:00Z",
+          "device_id": 6,
+          "id": 1,
+          "kind": "address",
+          "value": "00:00:5e:00:53:01"
+        }
+      },
+      {
+        "id": 63,
+        "batch_id": 11,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "device",
+        "entity_id": 45,
+        "field": "type",
+        "old_value": null,
+        "new_value": "switch"
+      },
+      {
+        "id": 62,
+        "batch_id": 11,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "device",
+        "entity_id": 45,
+        "field": "name",
+        "old_value": null,
+        "new_value": "Hall switch"
+      },
+      {
+        "id": 61,
+        "batch_id": 11,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "device",
+        "entity_id": 45,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "first_seen": "2026-01-01T00:00:00Z",
+          "icon": null,
+          "id": 45,
+          "last_seen": "2026-01-01T00:00:00Z",
+          "name": null,
+          "notes": null,
+          "notify_presence": 0,
+          "online": 0,
+          "owner": null,
+          "place_id": null,
+          "pos_x": null,
+          "pos_y": null,
+          "roaming": 0,
+          "scan_policy": "normal",
+          "trust": "known",
+          "type": null
+        }
+      },
+      {
+        "id": 60,
+        "batch_id": 10,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "link",
+        "entity_id": 2,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "a_device_id": 4,
+          "b_device_id": 5,
+          "detail": null,
+          "id": 2,
+          "kind": "wifi",
+          "layout": null,
+          "source": "manual"
+        }
+      },
+      {
+        "id": 59,
+        "batch_id": 9,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "link",
+        "entity_id": 1,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "a_device_id": 1,
+          "b_device_id": 4,
+          "detail": "port 2",
+          "id": 1,
+          "kind": "wired",
+          "layout": null,
+          "source": "manual"
+        }
+      },
+      {
+        "id": 58,
+        "batch_id": 8,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "plan_shape",
+        "entity_id": 3,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "_field_source": {
+            "geometry": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ],
+            "kind": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ],
+            "label": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ]
+          },
+          "created_at": "2026-01-01T00:00:00Z",
+          "geometry": "{\"size\":0.02,\"x\":0.5,\"y\":0.5}",
+          "id": 3,
+          "kind": "label",
+          "label": "Patio"
+        }
+      },
+      {
+        "id": 57,
+        "batch_id": 8,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "plan_shape",
+        "entity_id": 2,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "_field_source": {
+            "geometry": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ],
+            "kind": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ],
+            "label": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ]
+          },
+          "created_at": "2026-01-01T00:00:00Z",
+          "geometry": "{\"rect\":{\"angle\":20.0,\"cx\":0.5,\"cy\":0.5,\"h\":0.1,\"w\":0.2}}",
+          "id": 2,
+          "kind": "furniture",
+          "label": "Couch"
+        }
+      },
+      {
+        "id": 56,
+        "batch_id": 8,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "plan_shape",
+        "entity_id": 1,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "_field_source": {
+            "geometry": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ],
+            "kind": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ]
+          },
+          "created_at": "2026-01-01T00:00:00Z",
+          "geometry": "{\"closed\":false,\"points\":[[0.1,0.1],[0.4,0.1]]}",
+          "id": 1,
+          "kind": "wall",
+          "label": null
+        }
+      },
+      {
+        "id": 55,
+        "batch_id": 7,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "device",
+        "entity_id": 3,
+        "field": "place_id",
+        "old_value": null,
+        "new_value": 2
+      },
+      {
+        "id": 54,
+        "batch_id": 7,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "device",
+        "entity_id": 2,
+        "field": "roaming",
+        "old_value": 0,
+        "new_value": 1
+      },
+      {
+        "id": 53,
+        "batch_id": 7,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "device",
+        "entity_id": 2,
+        "field": "place_id",
+        "old_value": null,
+        "new_value": 1
+      },
+      {
+        "id": 52,
+        "batch_id": 7,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "device",
+        "entity_id": 1,
+        "field": "pos_y",
+        "old_value": null,
+        "new_value": 0.3
+      },
+      {
+        "id": 51,
+        "batch_id": 7,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "device",
+        "entity_id": 1,
+        "field": "pos_x",
+        "old_value": null,
+        "new_value": 0.2
+      },
+      {
+        "id": 50,
+        "batch_id": 7,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "device",
+        "entity_id": 1,
+        "field": "place_id",
+        "old_value": null,
+        "new_value": 1
+      },
+      {
+        "id": 49,
+        "batch_id": 6,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "place",
+        "entity_id": 2,
+        "field": "polygon",
+        "old_value": null,
+        "new_value": "[[0.6, 0.1], [0.9, 0.1], [0.9, 0.5], [0.6, 0.5]]"
+      },
+      {
+        "id": 48,
+        "batch_id": 6,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "place",
+        "entity_id": 2,
+        "field": "name",
+        "old_value": null,
+        "new_value": "Hall"
+      },
+      {
+        "id": 47,
+        "batch_id": 5,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "place",
+        "entity_id": 1,
+        "field": "polygon",
+        "old_value": null,
+        "new_value": "[[0.1, 0.1], [0.5, 0.1], [0.5, 0.5], [0.1, 0.5]]"
+      },
+      {
+        "id": 46,
+        "batch_id": 5,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "place",
+        "entity_id": 1,
+        "field": "name",
+        "old_value": null,
+        "new_value": "Office"
+      },
+      {
+        "id": 45,
+        "batch_id": 4,
+        "actor": "user",
+        "at": "2026-01-01T00:00:00Z",
+        "entity": "floor_plan",
+        "entity_id": 1,
+        "field": "*",
+        "old_value": null,
+        "new_value": {
+          "_field_source": {
+            "file_name": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ],
+            "height": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ],
+            "sha256": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ],
+            "updated_at": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ],
+            "width": [
+              "user",
+              "2026-01-01T00:00:00Z"
+            ]
+          },
+          "file_name": "plan.png",
+          "height": 1200,
+          "id": 1,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "units": "imperial",
+          "updated_at": "2026-01-01T00:00:00Z",
+          "width": 1600,
+          "width_mm": null
+        }
+      }
+    ],
+    "total": 23,
+    "limit": 1000,
+    "next_before": null
+  }
+}

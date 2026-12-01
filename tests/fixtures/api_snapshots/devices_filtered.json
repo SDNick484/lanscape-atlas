@@ -1,0 +1,65 @@
+{
+  "status": 200,
+  "body": {
+    "items": [
+      {
+        "id": 18,
+        "name": "Office-Laptop",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.52",
+        "macs": [
+          "00:00:5e:00:53:52"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:01",
+        "band": null,
+        "service_count": 1,
+        "last_seen": "2026-01-01T00:08:05Z",
+        "trust": "new"
+      },
+      {
+        "id": 27,
+        "name": "Office-Speaker",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.25",
+        "macs": [
+          "00:00:5e:00:53:25"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:02",
+        "band": "2.4",
+        "service_count": 1,
+        "last_seen": "2026-01-01T00:07:43Z",
+        "trust": "new"
+      },
+      {
+        "id": 30,
+        "name": "Office-Printer",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.30",
+        "macs": [
+          "00:00:5e:00:53:30"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:01",
+        "band": null,
+        "service_count": 3,
+        "last_seen": "2026-01-01T00:08:32Z",
+        "trust": "new"
+      }
+    ],
+    "total": 4,
+    "limit": 3,
+    "offset": 0,
+    "next_offset": 3
+  }
+}

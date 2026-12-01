@@ -1,0 +1,29 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "id": 18,
+      "device_id": 2,
+      "port": 443,
+      "proto": "tcp",
+      "name": "hue",
+      "product": null,
+      "version": null,
+      "source": "mdns",
+      "first_seen": "2026-01-01T00:04:16Z",
+      "last_seen": "2026-01-01T00:04:16Z"
+    },
+    {
+      "id": 24,
+      "device_id": 20,
+      "port": 443,
+      "proto": "tcp",
+      "name": "https",
+      "product": null,
+      "version": null,
+      "source": "nmap",
+      "first_seen": "2026-01-01T00:04:37Z",
+      "last_seen": "2026-01-01T00:04:37Z"
+    }
+  ]
+}

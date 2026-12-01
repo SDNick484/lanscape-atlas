@@ -1,0 +1,85 @@
+{
+  "status": 200,
+  "body": {
+    "id": 1,
+    "name": "Thermostat",
+    "type": null,
+    "icon": null,
+    "online": true,
+    "ipv4": "192.0.2.80",
+    "macs": [
+      "00:00:5e:00:53:80"
+    ],
+    "vendor": "ICANN IANA",
+    "place": "Office",
+    "ap_node": "00:00:5e:00:53:02",
+    "band": "2.4",
+    "service_count": 1,
+    "last_seen": "2026-01-01T00:08:38Z",
+    "trust": "new",
+    "owner": null,
+    "notes": null,
+    "scan_policy": "normal",
+    "interfaces": [
+      {
+        "id": 1,
+        "kind": "wifi",
+        "address": "00:00:5e:00:53:80",
+        "is_random": false,
+        "vendor": "ICANN IANA",
+        "ap_node": "00:00:5e:00:53:02",
+        "band": "2.4",
+        "hints": {
+          "dhcp": "thermostat",
+          "mdns": "Thermostat"
+        },
+        "first_seen": "2026-01-01T00:00:00Z",
+        "last_seen": "2026-01-01T00:08:38Z"
+      }
+    ],
+    "leases": [
+      {
+        "id": 1,
+        "interface_id": 1,
+        "ipv4": "192.0.2.80",
+        "first_seen": "2026-01-01T00:00:00Z",
+        "last_seen": "2026-01-01T00:00:25Z",
+        "closed": false
+      }
+    ],
+    "services": [
+      {
+        "id": 54,
+        "device_id": 1,
+        "port": 80,
+        "proto": "tcp",
+        "name": "http",
+        "product": null,
+        "version": null,
+        "source": "mdns",
+        "first_seen": "2026-01-01T00:08:38Z",
+        "last_seen": "2026-01-01T00:08:38Z"
+      }
+    ],
+    "field_sources": {
+      "name": [
+        "collector:mdns",
+        "2026-01-01T00:00:00Z"
+      ],
+      "place_id": [
+        "user",
+        "2026-01-01T00:00:00Z"
+      ],
+      "pos_x": [
+        "user",
+        "2026-01-01T00:00:00Z"
+      ],
+      "pos_y": [
+        "user",
+        "2026-01-01T00:00:00Z"
+      ]
+    },
+    "lease_count": 1,
+    "notify_presence": false
+  }
+}

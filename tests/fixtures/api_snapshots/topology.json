@@ -1,0 +1,829 @@
+{
+  "status": 200,
+  "body": {
+    "nodes": [
+      {
+        "id": 1,
+        "name": "Thermostat",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": 1,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 2,
+        "name": "Hue-Bridge",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": 1,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 3,
+        "name": "Living-Room-TV",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": 2,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 4,
+        "name": "esphome-bedroom-fan",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 5,
+        "name": "esphome-water-sensor",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 6,
+        "name": "Bedroom-TV",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 7,
+        "name": "phone-b",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 8,
+        "name": "e-reader",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 9,
+        "name": "cam-nursery",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 10,
+        "name": "smart-plug-2",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 11,
+        "name": "cam-front-door",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 12,
+        "name": "esphome-garage-door",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 13,
+        "name": "nas-01",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 14,
+        "name": "Label-Printer",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 15,
+        "name": "phone-d",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 16,
+        "name": "game-console",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 17,
+        "name": "Kitchen-Speaker",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 18,
+        "name": "Office-Laptop",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 19,
+        "name": "cam-backyard",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 20,
+        "name": "ICANN IANA .1",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 21,
+        "name": "phone-c",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 22,
+        "name": "pve-host",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 23,
+        "name": "doorbell",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 24,
+        "name": "homeassistant",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 25,
+        "name": "pihole-dns",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 26,
+        "name": "arcade-cabinet",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 27,
+        "name": "Office-Speaker",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 28,
+        "name": "Streaming-Box",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 29,
+        "name": "fpga-console",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 30,
+        "name": "Office-Printer",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 31,
+        "name": "omv-storage",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 32,
+        "name": "Office-Laptop",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 33,
+        "name": "mesh-node-upstairs",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 34,
+        "name": "smart-plug-1",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 35,
+        "name": "cam-driveway",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 36,
+        "name": "esphome-greenhouse",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 37,
+        "name": "esphome-porch-light",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 38,
+        "name": "Phone-A",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 39,
+        "name": "robot-vacuum",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 40,
+        "name": "Work-Laptop",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 41,
+        "name": "esphome-desk-lamp",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 42,
+        "name": "guest-tablet",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 43,
+        "name": "family-desktop",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 44,
+        "name": "Kids-Tablet",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "placeholder": false,
+        "place_id": null,
+        "x": null,
+        "y": null
+      },
+      {
+        "id": 45,
+        "name": "Hall switch",
+        "type": "switch",
+        "icon": null,
+        "online": false,
+        "placeholder": true,
+        "place_id": null,
+        "x": null,
+        "y": null
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "source": 1,
+        "target": 4,
+        "kind": "wired",
+        "manual": true
+      },
+      {
+        "id": 2,
+        "source": 4,
+        "target": 5,
+        "kind": "wifi",
+        "manual": true
+      },
+      {
+        "id": "ap-1",
+        "source": 1,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-2",
+        "source": 2,
+        "target": 20,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-3",
+        "source": 3,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-4",
+        "source": 4,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-5",
+        "source": 5,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-6",
+        "source": 6,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-7",
+        "source": 7,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-8",
+        "source": 8,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-9",
+        "source": 9,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-10",
+        "source": 10,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-11",
+        "source": 11,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-12",
+        "source": 12,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-13",
+        "source": 13,
+        "target": 33,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-14",
+        "source": 14,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-15",
+        "source": 15,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-16",
+        "source": 16,
+        "target": 33,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-17",
+        "source": 17,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-18",
+        "source": 18,
+        "target": 20,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-19",
+        "source": 19,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-21",
+        "source": 21,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-22",
+        "source": 22,
+        "target": 33,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-23",
+        "source": 23,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-24",
+        "source": 24,
+        "target": 33,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-25",
+        "source": 25,
+        "target": 20,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-26",
+        "source": 26,
+        "target": 33,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-27",
+        "source": 27,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-28",
+        "source": 28,
+        "target": 33,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-29",
+        "source": 29,
+        "target": 33,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-30",
+        "source": 30,
+        "target": 20,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-31",
+        "source": 31,
+        "target": 33,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-32",
+        "source": 32,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-33",
+        "source": 33,
+        "target": 20,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-34",
+        "source": 34,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-35",
+        "source": 35,
+        "target": 20,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-36",
+        "source": 36,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-37",
+        "source": 37,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-38",
+        "source": 38,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-39",
+        "source": 39,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-40",
+        "source": 40,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-41",
+        "source": 41,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-42",
+        "source": 42,
+        "target": 20,
+        "kind": "wifi",
+        "manual": false
+      },
+      {
+        "id": "ap-43",
+        "source": 43,
+        "target": 20,
+        "kind": "wired",
+        "manual": false
+      },
+      {
+        "id": "ap-44",
+        "source": 44,
+        "target": 33,
+        "kind": "wifi",
+        "manual": false
+      }
+    ],
+    "places": [
+      {
+        "id": 1,
+        "name": "Office"
+      },
+      {
+        "id": 2,
+        "name": "Hall"
+      }
+    ]
+  }
+}

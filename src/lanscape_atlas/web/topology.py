@@ -20,7 +20,7 @@ import sqlite3
 from collections.abc import Mapping
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, FiniteFloat
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.service import Service
@@ -31,6 +31,73 @@ MAX_ID = 2**63 - 1
 BodyId = Annotated[int, Field(ge=1, le=MAX_ID)]
 
 Graph = dict[str, list[dict[str, Any]]]
+
+
+class ResponseModel(BaseModel):
+    """Base of the ``/api/v1`` response models; here because every router imports this module.
+
+    They describe the JSON the handlers already returned; none changes a key or a value.
+    ``from_attributes`` lets a model be built from a query dataclass as well as from a dict.
+    Every field is required unless its docstring says the key can be absent.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class BatchResult(ResponseModel):
+    """A write's result: the change batch it made (``POST /changes/{batch_id}/undo`` undoes it).
+
+    ``batch_id`` is 0 when nothing changed.
+    """
+
+    batch_id: int
+
+
+class PlaceholderResult(ResponseModel):
+    device_id: int
+    batch_id: int
+
+
+class LinkResult(ResponseModel):
+    batch_id: int
+    link_id: int
+
+
+class LayoutResult(ResponseModel):
+    updated: int  # positions written
+
+
+class TopologyNode(ResponseModel):
+    id: int
+    name: str | None
+    type: str | None
+    icon: str | None
+    online: bool
+    placeholder: bool  # no interfaces: drawn by hand, never seen online
+    place_id: int | None
+    x: float | None  # saved layout position, null until saved
+    y: float | None
+
+
+class TopologyEdge(ResponseModel):
+    id: int | str  # a link row's id, or ``"ap-<interface id>"`` for an edge derived from ap_node
+    source: int  # device ids
+    target: int
+    kind: str  # wired, wifi or mesh_backhaul
+    manual: bool
+
+
+class TopologyPlace(ResponseModel):
+    id: int
+    name: str
+
+
+class TopologyGraph(ResponseModel):
+    """``topology_graph``: every device, deduplicated edges, and every place for the legend."""
+
+    nodes: list[TopologyNode]
+    edges: list[TopologyEdge]
+    places: list[TopologyPlace]
 
 
 class PlaceholderBody(BaseModel):

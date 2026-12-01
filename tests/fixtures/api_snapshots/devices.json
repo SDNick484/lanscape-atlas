@@ -1,0 +1,101 @@
+{
+  "status": 200,
+  "body": {
+    "items": [
+      {
+        "id": 1,
+        "name": "Thermostat",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.80",
+        "macs": [
+          "00:00:5e:00:53:80"
+        ],
+        "vendor": "ICANN IANA",
+        "place": "Office",
+        "ap_node": "00:00:5e:00:53:02",
+        "band": "2.4",
+        "service_count": 1,
+        "last_seen": "2026-01-01T00:08:38Z",
+        "trust": "new"
+      },
+      {
+        "id": 2,
+        "name": "Hue-Bridge",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.85",
+        "macs": [
+          "00:00:5e:00:53:85"
+        ],
+        "vendor": "ICANN IANA",
+        "place": "Office",
+        "ap_node": "00:00:5e:00:53:01",
+        "band": null,
+        "service_count": 2,
+        "last_seen": "2026-01-01T00:08:32Z",
+        "trust": "new"
+      },
+      {
+        "id": 3,
+        "name": "Living-Room-TV",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.20",
+        "macs": [
+          "00:00:5e:00:53:20"
+        ],
+        "vendor": "ICANN IANA",
+        "place": "Hall",
+        "ap_node": "00:00:5e:00:53:02",
+        "band": "5",
+        "service_count": 2,
+        "last_seen": "2026-01-01T00:02:48Z",
+        "trust": "new"
+      },
+      {
+        "id": 4,
+        "name": "esphome-bedroom-fan",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.62",
+        "macs": [
+          "00:00:5e:00:53:62"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:02",
+        "band": "2.4",
+        "service_count": 1,
+        "last_seen": "2026-01-01T00:07:31Z",
+        "trust": "new"
+      },
+      {
+        "id": 5,
+        "name": "esphome-water-sensor",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.63",
+        "macs": [
+          "00:00:5e:00:53:63"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:01",
+        "band": "2.4",
+        "service_count": 1,
+        "last_seen": "2026-01-01T00:07:13Z",
+        "trust": "new"
+      }
+    ],
+    "total": 45,
+    "limit": 5,
+    "offset": 0,
+    "next_offset": 5
+  }
+}

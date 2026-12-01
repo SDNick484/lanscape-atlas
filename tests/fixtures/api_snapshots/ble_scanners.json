@@ -1,0 +1,15 @@
+{
+  "status": 200,
+  "body": [
+    {
+      "id": 1,
+      "source": "00:00:5e:00:53:aa",
+      "name": null,
+      "device_id": 1,
+      "device_name": "Thermostat",
+      "place_name": "Office",
+      "last_seen": "2026-01-01T00:01:00Z",
+      "suggestions": []
+    }
+  ]
+}

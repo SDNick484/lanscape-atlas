@@ -1,0 +1,74 @@
+{
+  "status": 200,
+  "body": {
+    "id": 6,
+    "name": "Bedroom-TV",
+    "type": null,
+    "icon": null,
+    "online": true,
+    "ipv4": "192.0.2.21",
+    "macs": [
+      "00:00:5e:00:53:21"
+    ],
+    "vendor": "ICANN IANA",
+    "place": null,
+    "ap_node": "00:00:5e:00:53:01",
+    "band": "5",
+    "service_count": 1,
+    "last_seen": "2026-01-01T00:05:45Z",
+    "trust": "new",
+    "owner": null,
+    "notes": null,
+    "scan_policy": "normal",
+    "interfaces": [
+      {
+        "id": 6,
+        "kind": "wifi",
+        "address": "00:00:5e:00:53:21",
+        "is_random": false,
+        "vendor": "ICANN IANA",
+        "ap_node": "00:00:5e:00:53:01",
+        "band": "5",
+        "hints": {
+          "dhcp": "bedroom-tv",
+          "mdns": "Bedroom-TV",
+          "ssdp": "Bedroom TV"
+        },
+        "first_seen": "2026-01-01T00:00:28Z",
+        "last_seen": "2026-01-01T00:05:45Z"
+      }
+    ],
+    "leases": [
+      {
+        "id": 6,
+        "interface_id": 6,
+        "ipv4": "192.0.2.21",
+        "first_seen": "2026-01-01T00:00:28Z",
+        "last_seen": "2026-01-01T00:05:45Z",
+        "closed": false
+      }
+    ],
+    "services": [
+      {
+        "id": 5,
+        "device_id": 6,
+        "port": 8009,
+        "proto": "tcp",
+        "name": "googlecast",
+        "product": null,
+        "version": null,
+        "source": "mdns",
+        "first_seen": "2026-01-01T00:01:25Z",
+        "last_seen": "2026-01-01T00:01:25Z"
+      }
+    ],
+    "field_sources": {
+      "name": [
+        "collector:mdns",
+        "2026-01-01T00:00:00Z"
+      ]
+    },
+    "lease_count": 1,
+    "notify_presence": false
+  }
+}

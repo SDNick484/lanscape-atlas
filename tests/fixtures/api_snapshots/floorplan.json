@@ -1,0 +1,390 @@
+{
+  "status": 200,
+  "body": {
+    "plan": {
+      "width": 1600,
+      "height": 1200,
+      "updated_at": "2026-01-01T00:00:00Z",
+      "blank": false,
+      "width_mm": null,
+      "units": "imperial"
+    },
+    "rooms": [
+      {
+        "id": 1,
+        "name": "Office",
+        "polygon": [
+          [
+            0.1,
+            0.1
+          ],
+          [
+            0.5,
+            0.1
+          ],
+          [
+            0.5,
+            0.5
+          ],
+          [
+            0.1,
+            0.5
+          ]
+        ]
+      },
+      {
+        "id": 2,
+        "name": "Hall",
+        "polygon": [
+          [
+            0.6,
+            0.1
+          ],
+          [
+            0.9,
+            0.1
+          ],
+          [
+            0.9,
+            0.5
+          ],
+          [
+            0.6,
+            0.5
+          ]
+        ]
+      }
+    ],
+    "placed": [
+      {
+        "device_id": 1,
+        "name": "Thermostat",
+        "place_id": 1,
+        "x": 0.2,
+        "y": 0.3,
+        "online": true,
+        "last_batch": 7
+      }
+    ],
+    "roaming": [
+      {
+        "device_id": 2,
+        "name": "Hue-Bridge",
+        "place_id": 1,
+        "set_by": "user",
+        "set_at": "2026-01-01T00:00:00Z",
+        "online": true,
+        "last_batch": 7
+      }
+    ],
+    "unplaced": [
+      {
+        "device_id": 3,
+        "name": "Living-Room-TV",
+        "place_id": 2,
+        "last_batch": 7
+      },
+      {
+        "device_id": 4,
+        "name": "esphome-bedroom-fan",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 5,
+        "name": "esphome-water-sensor",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 6,
+        "name": "Bedroom-TV",
+        "heard": {
+          "place_id": 1,
+          "at": "2026-01-01T00:01:00Z"
+        },
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 7,
+        "name": "phone-b",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 8,
+        "name": "e-reader",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 9,
+        "name": "cam-nursery",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 10,
+        "name": "smart-plug-2",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 11,
+        "name": "cam-front-door",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 12,
+        "name": "esphome-garage-door",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 13,
+        "name": "nas-01",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 14,
+        "name": "Label-Printer",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 15,
+        "name": "phone-d",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 16,
+        "name": "game-console",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 17,
+        "name": "Kitchen-Speaker",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 18,
+        "name": "Office-Laptop",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 19,
+        "name": "cam-backyard",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 20,
+        "name": "ICANN IANA .1",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 21,
+        "name": "phone-c",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 22,
+        "name": "pve-host",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 23,
+        "name": "doorbell",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 24,
+        "name": "homeassistant",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 25,
+        "name": "pihole-dns",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 26,
+        "name": "arcade-cabinet",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 27,
+        "name": "Office-Speaker",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 28,
+        "name": "Streaming-Box",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 29,
+        "name": "fpga-console",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 30,
+        "name": "Office-Printer",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 31,
+        "name": "omv-storage",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 32,
+        "name": "Office-Laptop",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 33,
+        "name": "mesh-node-upstairs",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 34,
+        "name": "smart-plug-1",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 35,
+        "name": "cam-driveway",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 36,
+        "name": "esphome-greenhouse",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 37,
+        "name": "esphome-porch-light",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 38,
+        "name": "Phone-A",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 39,
+        "name": "robot-vacuum",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 40,
+        "name": "Work-Laptop",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 41,
+        "name": "esphome-desk-lamp",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 42,
+        "name": "guest-tablet",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 43,
+        "name": "family-desktop",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 44,
+        "name": "Kids-Tablet",
+        "place_id": null,
+        "last_batch": 0
+      },
+      {
+        "device_id": 45,
+        "name": "Hall switch",
+        "place_id": null,
+        "last_batch": 0
+      }
+    ],
+    "shapes": [
+      {
+        "id": 1,
+        "kind": "wall",
+        "geometry": {
+          "closed": false,
+          "points": [
+            [
+              0.1,
+              0.1
+            ],
+            [
+              0.4,
+              0.1
+            ]
+          ]
+        },
+        "label": null
+      },
+      {
+        "id": 2,
+        "kind": "furniture",
+        "geometry": {
+          "rect": {
+            "angle": 20.0,
+            "cx": 0.5,
+            "cy": 0.5,
+            "h": 0.1,
+            "w": 0.2
+          }
+        },
+        "label": "Couch"
+      },
+      {
+        "id": 3,
+        "kind": "label",
+        "geometry": {
+          "size": 0.02,
+          "x": 0.5,
+          "y": 0.5
+        },
+        "label": "Patio"
+      }
+    ],
+    "shapes_batch": 8
+  }
+}

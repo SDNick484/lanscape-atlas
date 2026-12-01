@@ -1,0 +1,99 @@
+{
+  "status": 200,
+  "body": {
+    "items": [
+      {
+        "id": 41,
+        "name": "esphome-desk-lamp",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.64",
+        "macs": [
+          "00:00:5e:00:53:64"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:02",
+        "band": "2.4",
+        "service_count": 1,
+        "last_seen": "2026-01-01T00:09:43Z",
+        "trust": "new"
+      },
+      {
+        "id": 42,
+        "name": "guest-tablet",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.45",
+        "macs": [
+          "02:00:5e:00:53:45"
+        ],
+        "vendor": null,
+        "place": null,
+        "ap_node": "00:00:5e:00:53:01",
+        "band": "5",
+        "service_count": 0,
+        "last_seen": "2026-01-01T00:09:07Z",
+        "trust": "new"
+      },
+      {
+        "id": 43,
+        "name": "family-desktop",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.51",
+        "macs": [
+          "00:00:5e:00:53:51"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:01",
+        "band": null,
+        "service_count": 2,
+        "last_seen": "2026-01-01T00:07:50Z",
+        "trust": "new"
+      },
+      {
+        "id": 44,
+        "name": "Kids-Tablet",
+        "type": null,
+        "icon": null,
+        "online": true,
+        "ipv4": "192.0.2.44",
+        "macs": [
+          "00:00:5e:00:53:44"
+        ],
+        "vendor": "ICANN IANA",
+        "place": null,
+        "ap_node": "00:00:5e:00:53:02",
+        "band": "5",
+        "service_count": 1,
+        "last_seen": "2026-01-01T00:08:11Z",
+        "trust": "new"
+      },
+      {
+        "id": 45,
+        "name": "Hall switch",
+        "type": "switch",
+        "icon": null,
+        "online": false,
+        "ipv4": null,
+        "macs": [],
+        "vendor": null,
+        "place": null,
+        "ap_node": null,
+        "band": null,
+        "service_count": 0,
+        "last_seen": "2026-01-01T00:00:00Z",
+        "trust": "known"
+      }
+    ],
+    "total": 45,
+    "limit": 1000,
+    "offset": 40,
+    "next_offset": null
+  }
+}

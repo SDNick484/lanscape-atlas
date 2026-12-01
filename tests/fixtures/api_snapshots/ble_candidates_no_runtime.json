@@ -1,0 +1,9 @@
+{
+  "status": 200,
+  "body": {
+    "connected": null,
+    "min_rssi": -80,
+    "weak_hidden": 0,
+    "candidates": []
+  }
+}
