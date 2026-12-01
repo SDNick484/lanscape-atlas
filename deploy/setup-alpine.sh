@@ -15,7 +15,8 @@
 #   2. git fetch and checkout (the service runs from the virtualenv, not from src/; origin
 #      follows REPO_URL), then continue with the setup script that came with the new code
 #   3. config.toml hand-edit check against the new config.example.toml
-#   4. pip wheel: the app and its dependencies, into a temporary wheelhouse
+#   4. pip wheel: the app and its dependencies, into a temporary wheelhouse, at the versions
+#      pinned in constraints.txt (the set CI tested)
 #   5. STOP the service (a crashed one is reset with `rc-service zap`)
 #   6. pip install from the wheelhouse (no network; the virtualenv is rebuilt when it was
 #      made by another Python minor version or has no working pip), database backup,
@@ -1436,13 +1437,16 @@ APP_WHEEL=""
 # made by the pip of a throwaway virtualenv so that the service's own virtualenv is
 # not touched while it runs. A failure here leaves the installed version as it was.
 # --prefer-binary: there is no compiler, so an older release with a wheel beats a
-# newer one that is source-only.
+# newer one that is source-only. -c constraints.txt (from the checkout) pins every
+# dependency to the version CI tested, so what runs here is what the tests ran on and a
+# rebuilt virtualenv gets the same set; regenerating that file is how dependencies move.
 build_wheels() {
 	step "Wheels (network; the service is not stopped yet)"
 	if [ "$DRY_RUN" = 1 ]; then
 		note "(dry-run) would: pip wheel $SRC and its dependencies into a temporary wheelhouse"
 		return 0
 	fi
+	[ -f "$SRC/constraints.txt" ] || die "$SRC/constraints.txt is missing (the tested dependency versions)"
 	stamped=""
 	[ ! -f "$STAMP" ] || stamped=$(cat "$STAMP")
 	if [ "$stamped" = "$NEW_FULL" ] && venv_ok; then
@@ -1458,7 +1462,7 @@ build_wheels() {
 	if ! {
 		python3 -m venv "$WORK_DIR/venv" &&
 			"$WORK_DIR/venv/bin/pip" wheel --quiet --disable-pip-version-check --no-input \
-				--prefer-binary --wheel-dir "$WHEELHOUSE" "$SRC"
+				--prefer-binary -c "$SRC/constraints.txt" --wheel-dir "$WHEELHOUSE" "$SRC"
 	} >"$pip_log" 2>&1; then
 		tail -n 40 "$pip_log" >&2
 		die "pip wheel failed (output above); the installed version was not changed"
@@ -1471,8 +1475,10 @@ build_wheels() {
 	[ -n "$APP_WHEEL" ] || die "pip wheel left no lanscape_atlas wheel in $WHEELHOUSE"
 }
 
-# After the service is stopped: no network. Dependencies the virtualenv already
-# satisfies are kept as they are (no --upgrade); the rest come from the wheelhouse.
+# After the service is stopped: no network. Everything comes from the wheelhouse, which
+# holds the versions pinned in constraints.txt. The same -c makes pip replace a
+# dependency the virtualenv has at another version (an upgrade moves them to the tested
+# set); no --upgrade, so nothing outside that set is touched.
 install_app() {
 	step "Virtualenv and package"
 	if [ "$DRY_RUN" = 1 ]; then
@@ -1497,9 +1503,9 @@ install_app() {
 	note "pip install from the wheelhouse (dependencies, then the app itself)"
 	if ! {
 		"$VENV/bin/pip" install --quiet --disable-pip-version-check --no-input \
-			--no-index --find-links "$WHEELHOUSE" "$APP_WHEEL" &&
+			--no-index -c "$SRC/constraints.txt" --find-links "$WHEELHOUSE" "$APP_WHEEL" &&
 			"$VENV/bin/pip" install --quiet --disable-pip-version-check --no-input \
-				--no-index --force-reinstall --no-deps "$APP_WHEEL"
+				--no-index -c "$SRC/constraints.txt" --force-reinstall --no-deps "$APP_WHEEL"
 	} >"$pip_log" 2>&1; then
 		tail -n 40 "$pip_log" >&2
 		rm -f "$pip_log"

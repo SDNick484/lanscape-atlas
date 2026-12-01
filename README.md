@@ -474,7 +474,7 @@ cd lanscape-atlas
 
 # Application and virtualenv
 python3 -m venv /opt/lanscape-atlas/venv
-/opt/lanscape-atlas/venv/bin/pip install .
+/opt/lanscape-atlas/venv/bin/pip install -c constraints.txt .
 
 # Service user, group and data directory
 addgroup -S lanscape
@@ -588,8 +588,9 @@ other services.
 Each run does everything that needs the network while the installed version is still
 running: it fetches and checks out `--ref` (default `main`), then downloads and builds
 the app and its dependencies as wheels (`pip wheel`, into a temporary directory under
-`/opt/lanscape-atlas`). If GitHub or PyPI cannot be reached, or a dependency has no
-usable wheel, the run ends there and the service was never stopped. Only then does it
+`/opt/lanscape-atlas`) at the versions pinned in the checkout's `constraints.txt`. If
+GitHub or PyPI cannot be reached, or a dependency has no usable wheel, the run ends
+there and the service was never stopped. Only then does it
 stop the service, install from those wheels (no network), back up the database (as
 `lanscape`; last three kept) when the code changed, render `config.toml` from `setup.env`, migrate and
 start the service. It finishes by refreshing the vendor list (`update-oui`; a failed
@@ -608,6 +609,15 @@ is in `/var/lib/lanscape-atlas/backups`). It reports the service as started only
 service that was not running when the script began is not started by a failed run.
 
 Other things a run takes care of:
+
+- **Dependency versions.** `constraints.txt` pins every dependency, direct and
+  transitive, to the version CI tested (all three CI Python versions and the Alpine job,
+  which has no compiler). Both the wheel build and the install use it (`-c`), so an
+  upgrade moves the installed dependencies to that set, including security fixes, and a
+  rebuilt virtualenv gets the same set rather than whatever PyPI serves that day. A
+  checkout without the file stops the run before the service is touched. Nothing
+  outside the pinned set is upgraded (no `--upgrade`). Setting up by hand, pass the
+  same file: `pip install -c constraints.txt .`.
 
 - **One run at a time.** A run holds `/run/lanscape-atlas-setup.lock` (a directory with
   its PID) from after the first config check until it exits; a second run stops with the
@@ -847,7 +857,7 @@ through that repository's sync tooling.
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
+.venv/bin/pip install -c constraints.txt -e '.[dev]'
 .venv/bin/pytest
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/mypy src
@@ -857,6 +867,27 @@ python3 -m venv .venv
 
 CI runs ruff, mypy, pytest and the leak check, and the browser tests in a separate
 job. Tests never touch the network.
+
+### Dependency versions
+
+`constraints.txt` is the set CI installs (`-c constraints.txt` in every job) and
+`deploy/setup-alpine.sh` deploys. `pyproject.toml` keeps the ranges; the file pins the
+exact versions. It is generated with [uv](https://docs.astral.sh/uv/) and is one file for
+Python 3.12, 3.13 and 3.14 (`--universal` adds environment markers where a package
+differs):
+
+```sh
+uv pip compile pyproject.toml --extra dev --extra browser --universal --upgrade \
+    -o constraints.txt
+```
+
+Without `--upgrade` uv keeps the pins already in the file and only adds what is new, which
+is what to use after adding a dependency to `pyproject.toml`. The scheduled workflow
+`.github/workflows/constraints.yml` runs the command with `--upgrade` every week and opens
+a pull request when a version moved; the Alpine job in that PR shows whether every new
+version still has a musl wheel. `tests/test_constraints.py` fails when `pyproject.toml`
+and the file disagree. `asusrouter` has an upper bound in `pyproject.toml` because the
+collector imports its internal modules: raise it by hand and run the tests.
 
 The Playwright tests in `tests/browser` drive the UI in Chromium. They are skipped
 unless Playwright and a browser are installed:

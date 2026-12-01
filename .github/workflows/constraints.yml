@@ -1,0 +1,66 @@
+name: constraints
+
+# Regenerates constraints.txt (the dependency versions CI tests and deploy/setup-alpine.sh
+# installs) and opens a pull request when anything moved. Nothing is committed to main:
+# the PR runs the normal CI workflow, which includes the Alpine job, so a release without a
+# musl wheel, or one that breaks a test, shows up there before it reaches production.
+#
+# Pull requests opened with the default GITHUB_TOKEN do not start other workflows. To have
+# CI run on the PR automatically, add a repository secret CONSTRAINTS_TOKEN (a fine-grained
+# token with contents and pull requests write access); without it, close and reopen the PR,
+# or push an empty commit to bot/constraints, to start CI.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: constraints
+  cancel-in-progress: false
+
+env:
+  # The version that wrote the committed file. A newer uv may format it differently.
+  UV_VERSION: "0.13.10"
+  BRANCH: bot/constraints
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.CONSTRAINTS_TOKEN || github.token }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install "uv==$UV_VERSION"
+      # --upgrade: without it uv keeps every pin already in the output file. --universal
+      # resolves once for every Python 3.12 and newer, with markers where they differ.
+      - name: Regenerate constraints.txt
+        run: >
+          uv pip compile pyproject.toml --extra dev --extra browser --universal --upgrade
+          -o constraints.txt
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ secrets.CONSTRAINTS_TOKEN || github.token }}
+        run: |
+          if git diff --quiet -- constraints.txt; then
+            echo "constraints.txt is current"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C "$BRANCH"
+          git add constraints.txt
+          git commit -m "deps: regenerate constraints.txt"
+          git push --force origin "$BRANCH"
+          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head "$BRANCH" \
+              --title "deps: regenerate constraints.txt" \
+              --body "Scheduled run of .github/workflows/constraints.yml: \`uv pip compile\` with \`--upgrade\` moved the pinned dependency versions. CI on this PR runs the tests, the browser tests, the Alpine job (musl, no compiler) and the audit against the new set. Merge it when all pass."
+          fi
