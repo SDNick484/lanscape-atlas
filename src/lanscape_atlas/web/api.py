@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from lanscape_atlas.service import Service
 from lanscape_atlas.service import queries as q
-from lanscape_atlas.service.service import SHORT_TEXT_MAX
+from lanscape_atlas.service.core import SHORT_TEXT_MAX
 from lanscape_atlas.web.deep_scan import start_deep_scan
 from lanscape_atlas.web.search import MAX_QUERY_LEN, search_all
 from lanscape_atlas.web.topology import (

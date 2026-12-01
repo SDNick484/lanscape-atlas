@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field, FiniteFloat
 
 from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.service import Service
-from lanscape_atlas.service.service import LINK_DETAIL_MAX, SHORT_TEXT_MAX
+from lanscape_atlas.service.core import LINK_DETAIL_MAX, SHORT_TEXT_MAX
 
 # sqlite INTEGER range; ids start at 1. Out of range -> 422, never an OverflowError 500.
 MAX_ID = 2**63 - 1

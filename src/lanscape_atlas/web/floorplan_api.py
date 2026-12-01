@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 from lanscape_atlas.errors import Invalid
 from lanscape_atlas.service import Placement, Service
 from lanscape_atlas.service import queries as q
-from lanscape_atlas.service.service import SHORT_TEXT_MAX
+from lanscape_atlas.service.core import SHORT_TEXT_MAX
 from lanscape_atlas.web.topology import MAX_ID
 
 ACTOR = "user"
