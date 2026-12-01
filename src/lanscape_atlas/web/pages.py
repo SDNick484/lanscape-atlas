@@ -20,6 +20,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
+import mimetypes
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -40,6 +41,7 @@ from lanscape_atlas.errors import Invalid, NotFound, message_of
 from lanscape_atlas.service import Placement, Service, StaleWrite, UndoConflict
 from lanscape_atlas.service import ble_queries as bq
 from lanscape_atlas.service import queries as q
+from lanscape_atlas.web import icons
 from lanscape_atlas.web.ble_api import ago, where
 from lanscape_atlas.web.deep_scan import start_deep_scan
 from lanscape_atlas.web.floorplan_api import STALE_MESSAGE
@@ -886,7 +888,26 @@ def status_unhide_ble(request: Request, hidden_id: PathId, form: Form) -> Respon
     return _redirect(request, "/status?unhidden=1")
 
 
+# Python's mimetypes table may lack the manifest type (older 3.12 builds); StaticFiles reads it.
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+
+
+def _icon(size: int) -> Response:
+    if size not in icons.ICON_SIZES:
+        raise HTTPException(status_code=404)
+    return Response(
+        icons.png(size), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"}
+    )
+
+
 def install(app: FastAPI) -> None:
     """Mount the static files and the page routes onto ``app``."""
+    # Before the /static mount, so these generated icons win over the (absent) files.
+    app.add_api_route(
+        "/static/icon-{size:int}.png",
+        _icon,
+        methods=["GET"],
+        include_in_schema=False,
+    )
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     app.include_router(router)
