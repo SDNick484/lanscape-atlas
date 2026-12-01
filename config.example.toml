@@ -24,6 +24,12 @@ ip_match_window_min = 10
 # bind_host) to block DNS rebinding, with or without api_token. Add the name a proxy
 # forwards, e.g. "atlas.example.com"; "name:*" allows any port; ["*"] disables the check.
 # allowed_hosts = ["atlas.example.com"]
+# Minutes a device may go unseen before it is marked offline. Unset (the default), atlas
+# derives it from the slowest enabled interval scan that sees MAC addresses (arp, asusrouter):
+# twice that interval, never under 10 (phones, tablets and laptops: three times the grace,
+# never under 30). Set these only to override that; the value is used as given.
+# presence_grace_min = 10
+# mobile_presence_grace_min = 30
 
 # Remove this table (or leave host empty) to disable the ASUS router collector.
 [router]

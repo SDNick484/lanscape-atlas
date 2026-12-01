@@ -719,6 +719,8 @@ point.
 | `ip_match_window_min` | `10` | Window for correlating an IP-only sighting to a known device |
 | `api_token` | unset | Static bearer token required for `/api` and `/mcp` |
 | `allowed_hosts` | `[]` | Extra `Host` headers the app accepts (with or without `api_token`) |
+| `presence_grace_min` | derived | Minutes a device may go unseen before it is marked offline. Unset, it is twice the interval of the slowest enabled `arp` or `asusrouter` scan, never under 10 |
+| `mobile_presence_grace_min` | derived | The same for phones, tablets, and laptops. Unset, it is three times the grace, never under 30 |
 
 `[router]` configures the ASUS collector; remove the table or leave `host` empty to
 disable it.
@@ -745,6 +747,20 @@ Setting `interval_s` on a collector clears its default `cron`, and setting `cron
 clears its default `interval_s`; setting both in one table is an error. A `cron`
 string is checked when the file loads (five fields, e.g. `"17 3 * * *"`), so a bad
 one stops startup before any collector runs.
+
+Online and offline follow the newest sighting of any of a device's interfaces. With the
+defaults a device goes offline 10 minutes after its last sighting (30 for phones, tablets,
+and laptops). Only `arp` and `asusrouter` count when deriving the grace, because they see
+every device by MAC address; `mdns` and `ssdp` only add sightings, and a collector on a
+`cron` schedule is ignored. So `arp` at `interval_s = 1200` gives a 40 minute grace and a
+120 minute one for phones, instead of every device flapping offline between scans. Set
+`presence_grace_min` and `mobile_presence_grace_min` (whole minutes, at least 1) to use your own values.
+
+After a restart no device is marked offline until every enabled interval collector has
+completed one run, or one grace period has passed, whichever comes first. Devices that
+come back in those first runs never go offline, so a restart after a long downtime does
+not publish a burst of offline then online events. A collector that fails to run delays
+the sweep by at most one grace period.
 
 Values are checked when the file loads and an out-of-range one stops startup with a
 message naming the key: `bind_port` 1 to 65535; `observation_retention_days` and

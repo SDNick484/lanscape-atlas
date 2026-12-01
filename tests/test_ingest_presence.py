@@ -261,3 +261,181 @@ def test_prune_observations(ing, svc, db, clock):
 def test_prune_observations_rejects_negative(svc):
     with pytest.raises(ValueError):
         svc.prune_observations(-1)
+
+
+# ------------------------------------------------- grace follows collector intervals
+
+
+def _timing(tmp_path, **collectors):
+    from lanscape_atlas.config import Settings, default_collectors
+    from lanscape_atlas.presence import presence_timing
+
+    cols = default_collectors()
+    extra = {
+        k: v
+        for k, v in collectors.items()
+        if k in ("presence_grace_min", "mobile_presence_grace_min")
+    }
+    for name, cs in collectors.items():
+        if name not in extra:
+            cols[name] = cs
+    return presence_timing(Settings(data_dir=tmp_path, collectors=cols, **extra))
+
+
+def _cs(interval_s=None, *, enabled=True, cron=None):
+    from lanscape_atlas.config import CollectorSettings
+
+    return CollectorSettings(enabled, interval_s, cron, 30)
+
+
+def test_default_timing_matches_the_old_constants(tmp_path):
+    t = _timing(tmp_path)
+    assert (t.grace, t.mobile_grace) == (timedelta(minutes=10), timedelta(minutes=30))
+
+
+def test_grace_is_twice_the_slowest_presence_interval(tmp_path):
+    t = _timing(tmp_path, arp=_cs(1200))
+    assert (t.grace, t.mobile_grace) == (timedelta(minutes=40), timedelta(minutes=120))
+
+
+def test_grace_never_drops_below_the_defaults(tmp_path):
+    t = _timing(tmp_path, arp=_cs(60), asusrouter=_cs(30))
+    assert (t.grace, t.mobile_grace) == (timedelta(minutes=10), timedelta(minutes=30))
+
+
+def test_router_interval_counts_when_enabled(tmp_path):
+    assert _timing(tmp_path, asusrouter=_cs(900)).grace == timedelta(minutes=30)
+    assert _timing(tmp_path, asusrouter=_cs(900, enabled=False)).grace == timedelta(minutes=10)
+
+
+def test_disabled_and_cron_collectors_and_ip_only_ones_are_ignored(tmp_path):
+    t = _timing(
+        tmp_path,
+        arp=_cs(None, enabled=False),
+        ssdp=_cs(7200),  # IP-only: refreshes known devices, does not find them
+        mdns=_cs(7200),
+        nmap_light=_cs(None, cron="17 3 * * *"),
+    )
+    assert t.grace == timedelta(minutes=10)
+    assert _timing(tmp_path, arp=_cs(None, cron="0 * * * *")).grace == timedelta(minutes=10)
+
+
+def test_explicit_override_wins_in_both_directions(tmp_path):
+    t = _timing(tmp_path, arp=_cs(1200), presence_grace_min=5, mobile_presence_grace_min=7)
+    assert (t.grace, t.mobile_grace) == (timedelta(minutes=5), timedelta(minutes=7))
+    # Only the grace set: the mobile one is derived from it.
+    t = _timing(tmp_path, presence_grace_min=20)
+    assert (t.grace, t.mobile_grace) == (timedelta(minutes=20), timedelta(minutes=60))
+
+
+def _scan_every_20_min(ing, clock, bus, rounds=6):
+    for _ in range(rounds):
+        ing.ingest([obs(mac=MAC_A, seen_at=clock())])
+        clock.advance(minutes=20)
+        ing.refresh_presence()  # the 60 s job, a few minutes before the next scan
+    return presence_events(bus)
+
+
+def test_slow_collector_config_does_not_flap(tmp_path, db, svc, bus, oui, clock):
+    from lanscape_atlas.ingest import Ingestor
+
+    t = _timing(tmp_path, arp=_cs(1200))
+    ing = Ingestor(db, svc, bus, oui, clock, grace=t.grace, mobile_grace=t.mobile_grace)
+    assert _scan_every_20_min(ing, clock, bus) == [(EVENT_ONLINE, {"device_id": 1})]
+
+
+def test_default_grace_does_flap_with_that_scan_interval(ing, clock, bus):
+    # The control: what the fixed 10 minute grace did to a 20 minute scan.
+    events = _scan_every_20_min(ing, clock, bus)
+    assert (EVENT_OFFLINE, {"device_id": 1}) in events
+
+
+def test_grace_for_picks_by_device_type(ing):
+    assert ing.grace_for(None) == ing.grace
+    assert ing.grace_for("switch") == ing.grace
+    assert ing.grace_for("phone") == ing.mobile_grace
+
+
+# ------------------------------------------------------- startup offline sweep
+
+
+def _after_downtime(ing, clock, bus):
+    """Two devices seen before a restart, the clock two hours later (a long downtime)."""
+    ing.ingest([obs(mac=MAC_A), obs(mac=MAC_B)])
+    clock.advance(hours=2)
+    bus.recorded.clear()
+
+
+def test_no_hold_means_ready(ing):
+    assert ing.offline_sweep_ready
+    assert ing.offline_sweep_waiting == frozenset()
+
+
+def test_restart_after_downtime_publishes_no_offline_for_devices_seen_in_first_run(
+    ing, db, clock, bus
+):
+    _after_downtime(ing, clock, bus)
+    ing.hold_offline_sweep(["arp", "mdns"])
+    assert not ing.offline_sweep_ready
+    ing.refresh_presence()  # the presence job fires before any collector has reported
+    assert presence_events(bus) == []
+    assert (online(db, 1), online(db, 2)) == (1, 1)
+    ing.ingest([obs(mac=MAC_A, seen_at=clock())])  # arp's first run
+    ing.note_collector_run("arp")
+    assert ing.offline_sweep_waiting == {"mdns"}
+    ing.refresh_presence()
+    assert presence_events(bus) == []
+    ing.note_collector_run("mdns")
+    assert ing.offline_sweep_ready
+    ing.refresh_presence()
+    assert presence_events(bus) == [(EVENT_OFFLINE, {"device_id": 2})]  # never seen again
+    assert (online(db, 1), online(db, 2)) == (1, 0)
+
+
+def test_without_the_hold_a_restart_marks_everything_offline(ing, db, clock, bus):
+    _after_downtime(ing, clock, bus)
+    ing.refresh_presence()
+    assert presence_events(bus) == [
+        (EVENT_OFFLINE, {"device_id": 1}),
+        (EVENT_OFFLINE, {"device_id": 2}),
+    ]
+
+
+def test_hold_ends_after_one_grace_even_if_a_collector_never_runs(ing, db, clock, bus):
+    _after_downtime(ing, clock, bus)
+    ing.hold_offline_sweep(["arp"])
+    clock.advance(minutes=9)
+    ing.refresh_presence()
+    assert not ing.offline_sweep_ready and presence_events(bus) == []
+    clock.advance(minutes=1)  # grace is 10 minutes
+    assert ing.offline_sweep_ready and ing.offline_sweep_waiting == frozenset()
+    ing.refresh_presence()
+    assert [e[0] for e in presence_events(bus)] == [EVENT_OFFLINE, EVENT_OFFLINE]
+
+
+def test_hold_bound_can_be_given(ing, clock):
+    ing.hold_offline_sweep(["arp"], within=timedelta(minutes=3))
+    clock.advance(minutes=2)
+    assert not ing.offline_sweep_ready
+    clock.advance(minutes=1)
+    assert ing.offline_sweep_ready
+
+
+def test_hold_with_no_collectors_is_ready_and_a_new_hold_replaces_the_old(ing):
+    ing.hold_offline_sweep(["arp"])
+    ing.hold_offline_sweep([])
+    assert ing.offline_sweep_ready
+    ing.hold_offline_sweep(["arp"])
+    ing.note_collector_run("not-held")  # harmless
+    assert ing.offline_sweep_waiting == {"arp"}
+
+
+def test_devices_still_go_online_while_the_sweep_is_held(ing, db, clock, bus):
+    ing.ingest([obs(mac=MAC_A)])
+    clock.advance(hours=1)
+    ing.refresh_presence()
+    assert online(db, 1) == 0
+    bus.recorded.clear()
+    ing.hold_offline_sweep(["arp"])
+    ing.ingest([obs(mac=MAC_A, seen_at=clock())])
+    assert presence_events(bus) == [(EVENT_ONLINE, {"device_id": 1})]

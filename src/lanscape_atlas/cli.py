@@ -20,6 +20,7 @@ from lanscape_atlas.events import EventBus
 from lanscape_atlas.ingest import Ingestor, IngestResult
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.oui import OuiDB
+from lanscape_atlas.presence import presence_timing
 from lanscape_atlas.service import Service
 from lanscape_atlas.store.db import migrate, open_db
 
@@ -45,6 +46,7 @@ def ingest_file(path: Path) -> IngestResult:
         migrate(conn)
         events = EventBus()
         service = Service(conn, events, utcnow, ip_match_window_min=settings.ip_match_window_min)
+        timing = presence_timing(settings)
         ingestor = Ingestor(
             conn,
             service,
@@ -52,6 +54,8 @@ def ingest_file(path: Path) -> IngestResult:
             OuiDB.load_data_dir(settings.data_dir),
             utcnow,
             ip_match_window=timedelta(minutes=settings.ip_match_window_min),
+            grace=timing.grace,
+            mobile_grace=timing.mobile_grace,
         )
         return ingestor.ingest(observations)
     finally:
