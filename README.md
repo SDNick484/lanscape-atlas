@@ -502,6 +502,10 @@ kind = "ntfy"
 quiet_hours = "22:00-07:00"
 ```
 
+Online and offline notifications are off for every device until you set **Online/offline
+alerts** to `on` on its page (or set the device field `notify_presence` to `true` through the
+API or MCP). New-device notifications do not depend on it.
+
 What is sent, and when:
 
 - A new device is announced once. Devices with a randomised MAC (phones that rotate their

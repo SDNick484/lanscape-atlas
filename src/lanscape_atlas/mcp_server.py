@@ -321,7 +321,8 @@ def build_mcp(
     @tool()
     def update_device(device_id: int, fields: dict[str, Any]) -> dict[str, int]:
         """Set user-facing fields on a device. Allowed keys: name, type, icon, owner,
-        notes, trust, scan_policy (and place_id; prefer set_place). Use null to clear a
+        notes, trust, scan_policy, notify_presence (true/false: send online/offline
+        notifications for it), and place_id (prefer set_place). Use null to clear a text
         field. Recorded as actor "claude"; returns {"batch_id": n} for undo."""
         return {"batch_id": service.update_device(ACTOR, device_id, fields)}
 

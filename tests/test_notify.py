@@ -76,13 +76,6 @@ class Recorder:
         return [(b["event"], b["device"]["id"]) for _, b, _ in self.calls]
 
 
-class OptedIn(Notifier):
-    """Every device opted in to online/offline notifications."""
-
-    def _opted_in(self, device_id: int) -> bool:
-        return True
-
-
 class Harness:
     def __init__(self, notifier: Notifier, task: asyncio.Task[None], poster: Any) -> None:
         self.n = notifier
@@ -113,7 +106,7 @@ async def start(
     async def _start(
         settings: NotifySettings | None = None,
         *,
-        cls: type[Notifier] = OptedIn,
+        cls: type[Notifier] = Notifier,
         poster: Any = None,
         ingestor: Ingestor | None = None,
         **kw: Any,
@@ -305,10 +298,18 @@ async def test_first_start_inventory_is_not_announced(start, ing, clock):
 # ------------------------------------------------------------------ online / offline
 
 
-def _seed(ing: Ingestor, clock: Any, *macs: str) -> list[int]:
+def _opt_in(svc: Service, *device_ids: int) -> None:
+    for device_id in device_ids:
+        svc.update_device("user", device_id, {"notify_presence": True})
+
+
+def _seed(ing: Ingestor, clock: Any, *macs: str, opt_in: bool = True) -> list[int]:
     ing.ingest([obs(m, clock()) for m in macs])
     sql = "select device_id from interface where address = ?"
-    return [int(ing.conn.execute(sql, (m,)).fetchone()[0]) for m in macs]
+    ids = [int(ing.conn.execute(sql, (m,)).fetchone()[0]) for m in macs]
+    if opt_in:
+        _opt_in(ing.service, *ids)
+    return ids
 
 
 async def test_offline_notifies_after_it_has_held(start, ing, clock):
@@ -360,8 +361,8 @@ async def test_hold_zero_sends_at_once(start, ing, clock):
 
 
 async def test_presence_needs_the_device_opt_in(start, ing, clock):
-    _seed(ing, clock, MAC_A)
-    h = await start(cls=Notifier)  # nobody opted in
+    _seed(ing, clock, MAC_A, opt_in=False)
+    h = await start()
     await h.settle(clock)
     clock.now += ing.grace + timedelta(minutes=1)
     ing.refresh_presence()
@@ -402,6 +403,7 @@ async def test_nothing_sent_on_restart(db, svc, events, oui, start, clock):
     clock.now += first.grace + timedelta(minutes=1)
     first.ingest([obs(MAC_A, clock()), obs(MAC_B, clock())])
     first.refresh_presence()  # C offline before the shutdown
+    _opt_in(svc, *(int(r[0]) for r in db.execute("select id from device")))
     # Down for an hour, then a fresh process on the same database.
     clock.now += timedelta(hours=1)
     ing = Ingestor(db, svc, events, oui, clock)
@@ -425,7 +427,7 @@ async def test_nothing_sent_on_restart(db, svc, events, oui, start, clock):
 
 def test_events_before_start_are_not_queued(ing, clock, svc, events):
     ing.ingest([obs(MAC_A, clock())])
-    n = OptedIn(notify_settings(), svc, ing, clock, poster=Recorder())
+    n = Notifier(notify_settings(), svc, ing, clock, poster=Recorder())
     n.attach(events)
     ing.ingest([obs(MAC_B, clock())])  # notifier not running yet
     assert n.health().queued == 0
@@ -490,7 +492,7 @@ def _http(target: FakeTarget, **kw: Any) -> NotifySettings:
 async def real(db, svc, events, ing, clock) -> AsyncIterator[Callable[..., Any]]:
     tasks: list[asyncio.Task[None]] = []
 
-    async def _go(settings: NotifySettings, cls: type[Notifier] = OptedIn) -> Notifier:
+    async def _go(settings: NotifySettings, cls: type[Notifier] = Notifier) -> Notifier:
         ing.ingest([obs(MAC_A, clock())])
         n = cls(
             settings,
@@ -748,3 +750,66 @@ def test_lifespan_starts_and_stops_the_notifier(tmp_path, db, clock, monkeypatch
             systime.sleep(0.01)
         assert n.passes > 0
     assert n._loop is None  # the task ended with the app
+
+
+# ------------------------------------------------------------------ the opt-in field
+
+
+def test_notify_presence_field_defaults_off_and_is_undoable(svc, ing, clock, db):
+    (a,) = _seed(ing, clock, MAC_A, opt_in=False)
+    assert db.execute("select notify_presence from device").fetchone()[0] == 0
+    batch = svc.update_device("user", a, {"notify_presence": True})
+    assert db.execute("select notify_presence from device").fetchone()[0] == 1
+    assert svc.update_device("user", a, {"notify_presence": True}) == 0  # unchanged
+    svc.undo("user", batch)
+    assert db.execute("select notify_presence from device").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("value", ["on", 1, None, "true"])
+def test_notify_presence_field_must_be_a_bool(svc, ing, clock, value):
+    (a,) = _seed(ing, clock, MAC_A, opt_in=False)
+    with pytest.raises(ValueError, match="notify_presence must be true or false"):
+        svc.update_device("user", a, {"notify_presence": value})
+
+
+def test_forget_and_undo_keeps_the_opt_in(svc, ing, clock, db):
+    (a,) = _seed(ing, clock, MAC_A)
+    batch = svc.forget_device("user", a)
+    svc.undo("user", batch)
+    assert db.execute("select notify_presence from device").fetchone()[0] == 1
+
+
+def test_device_page_toggles_alerts(tmp_path, db, clock, ing):
+    from fastapi.testclient import TestClient
+
+    (a,) = _seed(ing, clock, MAC_A, opt_in=False)
+    with TestClient(_app(tmp_path, db, clock, None)) as c:
+        html = c.get(f"/devices/{a}").text
+        assert 'name="notify_presence"' in html
+        csrf = c.cookies.get("atlas_csrf")
+        r = c.post(
+            f"/devices/{a}",
+            data={"csrf": csrf, "notify_presence": "on", "orig_notify_presence": "off"},
+            follow_redirects=False,
+        )
+        assert r.status_code == 303
+        assert db.execute("select notify_presence from device").fetchone()[0] == 1
+        bad = c.post(
+            f"/devices/{a}",
+            data={"csrf": csrf, "notify_presence": "maybe", "orig_notify_presence": "on"},
+        )
+        assert bad.status_code == 422
+        assert "notify_presence must be true or false" in bad.text
+
+
+def test_api_patch_and_get_notify_presence(tmp_path, db, clock, ing):
+    from fastapi.testclient import TestClient
+
+    (a,) = _seed(ing, clock, MAC_A, opt_in=False)
+    with TestClient(_app(tmp_path, db, clock, None)) as c:
+        assert c.get(f"/api/v1/devices/{a}").json()["notify_presence"] is False
+        r = c.patch(f"/api/v1/devices/{a}", json={"fields": {"notify_presence": True}})
+        assert r.status_code == 200 and r.json()["batch_id"] > 0
+        assert c.get(f"/api/v1/devices/{a}").json()["notify_presence"] is True
+        r = c.patch(f"/api/v1/devices/{a}", json={"fields": {"notify_presence": "yes"}})
+        assert r.status_code == 422

@@ -93,7 +93,7 @@ from lanscape_atlas.service import ble_queries, queries
 
 USER_FIELDS = frozenset(
     {"name", "type", "icon", "place_id", "pos_x", "pos_y", "owner", "notes", "trust", "scan_policy"}
-)
+) | {"notify_presence"}
 PROVENANCE_FIELDS = frozenset({"name", "type", "icon"})
 # Curated fields a claim carries from a merged-away source onto its target (Ruling 42).
 _MERGE_FIELDS = ("name", "type", "icon", "place_id", "owner", "notes", "pos_x", "pos_y")
@@ -219,6 +219,7 @@ _DEVICE_COLUMNS = (
     "scan_policy",
     "roaming",
     "online",
+    "notify_presence",
     "first_seen",
     "last_seen",
 )
@@ -516,6 +517,10 @@ class Service:
                 and (not isinstance(value, int) or isinstance(value, bool))
             ):
                 raise Invalid(f"place_id must be an int or None, got {value!r}")
+            if field == "notify_presence":
+                if not isinstance(value, bool):
+                    raise Invalid(f"notify_presence must be true or false, got {value!r}")
+                clean[field] = int(value)
             if field in _TEXT_FIELDS:
                 clean[field] = _text(field, value, TEXT_LIMITS[field])
         return clean
@@ -2173,8 +2178,10 @@ class Service:
                     # interface ids are not AUTOINCREMENT either; take a fresh one.
                     row["id"] = None
                 if ch.entity == "device":
-                    # Snapshots logged before schema v2 have no roaming key.
+                    # Snapshots logged before schema v2 have no roaming key, before v9
+                    # no notify_presence key.
                     row.setdefault("roaming", 0)
+                    row.setdefault("notify_presence", 0)
                 if ch.entity == "floor_plan":
                     # Snapshots logged before schema v5 have no width_mm/units keys.
                     for key, default in _FLOOR_PLAN_V5_DEFAULTS.items():

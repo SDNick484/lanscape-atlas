@@ -437,8 +437,11 @@ class Notifier:
         return out
 
     def _opted_in(self, device_id: int) -> bool:
-        """The device's online/offline opt-in. Caller holds ``service.lock``."""
-        return False
+        """The device's ``notify_presence`` opt-in. Caller holds ``service.lock``."""
+        row = self.service.conn.execute(
+            "SELECT notify_presence FROM device WHERE id = ?", (device_id,)
+        ).fetchone()
+        return row is not None and bool(row[0])
 
     # ------------------------------------------------------------------ delivery
 

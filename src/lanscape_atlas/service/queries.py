@@ -119,6 +119,8 @@ class DeviceView(DeviceSummary):
     field_sources: dict[str, tuple[str, str]]
     # ``leases`` holds only the newest LEASE_LIMIT; this is how many exist.
     lease_count: int = 0
+    # Opted in to online/offline notifications (lanscape_atlas.notify).
+    notify_presence: bool = False
 
 
 @dataclass(frozen=True)
@@ -258,7 +260,7 @@ def get_device(
         raise NotFound(f"no device with id {device_id}")
     s = found[0]
     d = conn.execute(
-        "SELECT owner, notes, scan_policy FROM device WHERE id = ?", (device_id,)
+        "SELECT owner, notes, scan_policy, notify_presence FROM device WHERE id = ?", (device_id,)
     ).fetchone()
     interfaces = device_interfaces(conn, device_id)
     leases = [
@@ -299,6 +301,7 @@ def get_device(
         services=list_services(conn, device_id),
         field_sources=sources,
         lease_count=lease_count,
+        notify_presence=bool(d["notify_presence"]),
     )
 
 
