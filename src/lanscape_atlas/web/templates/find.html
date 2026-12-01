@@ -12,7 +12,7 @@
   {% if show_weak %}<input type="hidden" name="weak" value="1">{% endif %}
   <button type="submit" class="secondary">Search</button>
 </form>
-<div id="find-results" hx-get="{{ root }}/partials/find" hx-trigger="every 30s" hx-include="[name='q']" hx-swap="innerHTML">
+<div id="find-results" hx-get="{{ root }}/partials/find" hx-trigger="atlas:find from:body, every 60s" hx-include="[name='q']" hx-swap="innerHTML">
 {% include "_find_rows.html" %}
 </div>
 

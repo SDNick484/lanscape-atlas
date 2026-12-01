@@ -82,6 +82,10 @@ LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 # "maximum number of running instances reached" and job exceptions (ERROR).
 QUIET_LOGGERS = {"apscheduler": logging.WARNING}
 
+# On stop, uvicorn waits this long for open requests (the /events streams) before it
+# cancels them.
+GRACEFUL_SHUTDOWN_S = 3
+
 
 def configure_logging() -> None:
     """INFO-level logging with time, level and logger name, unless already configured.
@@ -110,6 +114,8 @@ def serve(host: str | None, port: int | None) -> None:
         port=port if port is not None else settings.bind_port,
         proxy_headers=True,
         forwarded_allow_ips=os.environ.get("LANSCAPE_FORWARDED_ALLOW_IPS", "127.0.0.1"),
+        # Open /events streams never finish on their own: cancel them after this long.
+        timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S,
     )
 
 

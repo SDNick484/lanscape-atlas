@@ -67,6 +67,8 @@ def test_serve_builds_app_without_starting(tmp_path: Path, monkeypatch: pytest.M
     assert kwargs["host"] == "127.0.0.1"
     assert kwargs["proxy_headers"] is True
     assert kwargs["forwarded_allow_ips"] == "127.0.0.1"
+    # Open /events streams must not hold the stop: uvicorn cancels them after this long.
+    assert kwargs["timeout_graceful_shutdown"] == cli.GRACEFUL_SHUTDOWN_S
 
 
 def test_serve_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

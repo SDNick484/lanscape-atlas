@@ -510,7 +510,7 @@ def test_partial_keeps_filters(client: TestClient, service: Service) -> None:
     assert m is not None
     url = m.group(1).replace("&amp;", "&")
     assert "q=cam" in url and "trust=new" in url and "online=true" in url
-    assert 'hx-trigger="every 30s"' in page.text
+    assert 'hx-trigger="atlas:devices from:body, every 60s"' in page.text
     assert page.text.count('class="device-row') == 4
     part = client.get(url)
     assert part.status_code == 200

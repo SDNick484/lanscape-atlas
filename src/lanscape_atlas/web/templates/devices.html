@@ -37,7 +37,7 @@
       {%- endfor %}
     </tr>
   </thead>
-  <tbody hx-get="{{ root }}/partials/devices?{{ f.query(page=(listing.page if listing.page > 1 else "")) }}" hx-trigger="every 30s" hx-swap="innerHTML">
+  <tbody hx-get="{{ root }}/partials/devices?{{ f.query(page=(listing.page if listing.page > 1 else "")) }}" hx-trigger="atlas:devices from:body, every 60s" hx-swap="innerHTML">
     {% set devices = listing.devices %}{% set aps = listing.aps %}
     {% include "_device_rows.html" %}
   </tbody>

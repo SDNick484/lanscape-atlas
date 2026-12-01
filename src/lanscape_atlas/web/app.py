@@ -1,12 +1,11 @@
 """``create_app``: wires the DB, Service, Ingestor and scheduler into one FastAPI app.
 
-Everything lives on ``app.state`` (``conn``, ``events``, ``service``, ``oui``,
-``ingestor``, ``runner``, ``collectors``, ``bluetooth`` (None without Home Assistant),
-``notifier`` (None without ``[notify]``), ``deep_scan_runner``, ``deep_scan_tasks``,
-``mcp``) so later tasks can mount onto the same
-app. The web UI (``pages``) is installed here; its errors render as HTML,
-``/api``/``/mcp`` errors as JSON. The MCP server
-(``lanscape_atlas.mcp_server``) is served at ``/mcp`` (and ``/mcp/``) with the
+Everything lives on ``app.state`` (``conn``, ``events``, ``live`` (the ``/events`` stream's
+hub), ``service``, ``oui``, ``ingestor``, ``runner``, ``collectors``, ``bluetooth`` (None
+without Home Assistant), ``notifier`` (None without ``[notify]``), ``deep_scan_runner``,
+``deep_scan_tasks``, ``mcp``) so later tasks can mount onto the same app. The web UI
+(``pages``) is installed here; its errors render as HTML, ``/api``/``/mcp`` errors as JSON.
+The MCP server (``lanscape_atlas.mcp_server``) is served at ``/mcp`` (and ``/mcp/``) with the
 streamable HTTP transport; its session manager runs inside this app's lifespan.
 
 Concurrency (ruling 30): one shared sqlite connection; every DB read in a handler
@@ -62,6 +61,8 @@ from lanscape_atlas.web.api import router as api_router
 from lanscape_atlas.web.ble_api import router as ble_router
 from lanscape_atlas.web.body_limit import JsonBodyLimitMiddleware
 from lanscape_atlas.web.deep_scan import DeepScanLimitReached, start_deep_scan
+from lanscape_atlas.web.events_stream import LiveHub
+from lanscape_atlas.web.events_stream import router as events_router
 from lanscape_atlas.web.floorplan_api import STALE_MESSAGE, STALE_SHAPES_MESSAGE
 from lanscape_atlas.web.floorplan_api import router as floorplan_router
 
@@ -515,6 +516,8 @@ def create_app(
     db = conn
 
     events = EventBus()
+    live = LiveHub()
+    live.attach(events)
     service = Service(db, events, clock, ip_match_window_min=settings.ip_match_window_min)
     oui = OuiDB.load_data_dir(settings.data_dir)
     timing = presence_timing(settings)
@@ -563,6 +566,7 @@ def create_app(
             async with mcp_server.session_manager.run():
                 yield
         finally:
+            live.close()  # open /events streams end, so they do not hold the shutdown
             await _cancel_tasks(app.state.deep_scan_tasks)
             if sched is not None:
                 await stop_scheduler(sched, collectors, runner=runner, bluetooth=bluetooth)
@@ -590,6 +594,7 @@ def create_app(
     app.state.conn = db
     app.state.clock = clock
     app.state.events = events
+    app.state.live = live
     app.state.service = service
     app.state.oui = oui
     app.state.ingestor = ingestor
@@ -647,5 +652,6 @@ def create_app(
     app.include_router(ble_router)
     app.include_router(floorplan.router)
     app.include_router(find.router)
+    app.include_router(events_router)
     pages.install(app)
     return app
