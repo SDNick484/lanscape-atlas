@@ -325,6 +325,7 @@ def devices_partial(request: Request, filters: Filters) -> HTMLResponse:
 def _form_values(view: q.DeviceView) -> dict[str, str]:
     values = {f: getattr(view, f) or "" for f in TEXT_FIELDS}
     values.update(place=view.place or "", trust=view.trust, scan_policy=view.scan_policy)
+    values["notify_presence"] = "on" if view.notify_presence else "off"
     return values
 
 
@@ -418,6 +419,10 @@ def device_save(request: Request, device_id: PathId, form: Form) -> Response:
         # Text goes to the Service as typed: it trims, clears empties and bounds the length.
         if new != base[key]:
             changes[key] = new
+    alerts = submitted["notify_presence"]
+    if alerts is not None and alerts != base["notify_presence"]:
+        # "on"/"off" -> bool; anything else reaches the Service as is and is refused there.
+        changes["notify_presence"] = {"on": True, "off": False}.get(alerts, alerts)
     place = submitted["place"]
     new_place = _clean(place) if place is not None else _clean(base["place"])
     place_changed = new_place != _clean(base["place"])
@@ -754,6 +759,7 @@ def status_page(
         for s in scanners
     ]
     msg = UNHIDDEN_FLASH if unhidden == "1" else SCANNER_FLASH.get(scanner or "")
+    notifier = getattr(request.app.state, "notifier", None)
     return render(
         request,
         "status.html",
@@ -763,6 +769,7 @@ def status_page(
             "counts": counts,
             "scanners": rows,
             "hidden": hidden,
+            "notify": notifier.health() if notifier is not None else None,
             "flash": ("ok", msg) if msg else None,
         },
     )

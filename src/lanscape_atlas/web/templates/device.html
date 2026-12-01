@@ -39,6 +39,13 @@
     {{ set_by(key) }}
   </label>
   {% endfor %}
+  <input type="hidden" name="orig_notify_presence" value="{{ origs.notify_presence }}">
+  <label class="field"><span>Online/offline alerts</span>
+    <select name="notify_presence">
+      {% for c in ["off", "on"] %}<option value="{{ c }}"{% if values.notify_presence == c %} selected{% endif %}>{{ c }}</option>{% endfor %}
+    </select>
+    {{ set_by("notify_presence") }}
+  </label>
   <div class="actions"><button type="submit">Save</button></div>
 </form>
 

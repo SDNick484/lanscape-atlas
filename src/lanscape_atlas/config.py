@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
+from datetime import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from apscheduler.triggers.cron import CronTrigger  # type: ignore[import-untyped]
 
@@ -37,12 +40,16 @@ _TOP_KEYS = frozenset(
         "home_assistant",
         "bluetooth",
         "collectors",
+        "notify",
     }
 )
 _TABLE_KEYS: dict[str, frozenset[str]] = {
     "router": frozenset({"host", "username", "password", "use_ssl"}),
     "home_assistant": frozenset({"url", "token", "verify_tls"}),
     "bluetooth": frozenset({"retention_days", "flush_s", "snapshot_s", "candidate_min_rssi"}),
+    "notify": frozenset(
+        {"url", "kind", "secret", "events", "random_macs", "hold_min", "quiet_hours", "timeout_s"}
+    ),
 }
 _COLLECTOR_KEYS = frozenset({"enabled", "interval_s", "cron", "timeout_s"})
 
@@ -69,6 +76,32 @@ class BluetoothSettings:
     snapshot_s: int = 30  # re-subscribe interval: HA replays its advert history each time
     # Candidates whose best RSSI is below this (dBm) are listed only on request.
     candidate_min_rssi: int = -80
+
+
+NOTIFY_KINDS = ("webhook", "ntfy")
+# Event names in [notify] events, mapped to the bus events in lanscape_atlas.notify.
+NOTIFY_EVENTS = ("new_device", "online", "offline")
+_NTFY_TOPIC = re.compile(r"[-_A-Za-z0-9]{1,64}")
+_HHMM = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
+
+
+@dataclass(frozen=True)
+class NotifySettings:
+    """The ``[notify]`` table; ``None`` on Settings when no ``url`` is set.
+
+    ``url`` and ``secret`` stay out of ``repr``: an ntfy topic name is itself a secret on
+    a public server.
+    """
+
+    url: str = field(repr=False)
+    kind: str = "webhook"
+    secret: str | None = field(default=None, repr=False)
+    events: tuple[str, ...] = NOTIFY_EVENTS
+    random_macs: bool = False
+    hold_min: int = 5
+    # Local wall-clock (start, end); the end is exclusive and may be past midnight.
+    quiet_hours: tuple[time, time] | None = None
+    timeout_s: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -114,6 +147,7 @@ class Settings:
     # and laptops.
     presence_grace_min: int | None = None
     mobile_presence_grace_min: int | None = None
+    notify: NotifySettings | None = None
 
 
 def _get(
@@ -176,6 +210,91 @@ def _warn_unknown_in(table: str, d: Mapping[str, Any], known: frozenset[str]) ->
     for key in d:
         if key not in known:
             log.warning("config: unknown key %r in [%s] is ignored", key, table)
+
+
+def check_notify_url(url: str, kind: str) -> None:
+    """Refuse a ``[notify] url`` that is not plain ``http(s)://host/...``.
+
+    No credentials in the URL (they would end up wherever a URL is shown; use ``secret``),
+    no fragment, and for ntfy a last path segment that is a valid topic name.
+    """
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # raises ValueError on a bad port
+    except ValueError as e:
+        raise ValueError(f"config key 'notify.url' is not a valid URL: {e}") from None
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("config key 'notify.url' must start with http:// or https://")
+    if not parts.hostname:
+        raise ValueError("config key 'notify.url' has no host")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(
+            "config key 'notify.url' must not contain a user or password; "
+            "put the token in notify.secret (or LANSCAPE_NOTIFY_SECRET)"
+        )
+    if parts.fragment:
+        raise ValueError("config key 'notify.url' must not have a #fragment")
+    if kind == "ntfy":
+        topic = parts.path.rstrip("/").rsplit("/", 1)[-1]
+        if parts.query or not _NTFY_TOPIC.fullmatch(topic):
+            raise ValueError(
+                "config key 'notify.url' must be an ntfy topic URL such as "
+                "'https://ntfy.example.com/atlas' (topic: letters, digits, - and _; no query)"
+            )
+
+
+def parse_quiet_hours(value: str) -> tuple[time, time] | None:
+    """``"22:00-07:00"`` -> (22:00, 07:00); empty -> None. Start and end must differ."""
+    if not value.strip():
+        return None
+    start_s, sep, end_s = value.strip().partition("-")
+    start_m, end_m = _HHMM.fullmatch(start_s.strip()), _HHMM.fullmatch(end_s.strip())
+    if not sep or start_m is None or end_m is None:
+        raise ValueError(
+            f"config key 'notify.quiet_hours' must look like '22:00-07:00', got {value!r}"
+        )
+    start = time(int(start_m[1]), int(start_m[2]))
+    end = time(int(end_m[1]), int(end_m[2]))
+    if start == end:
+        raise ValueError("config key 'notify.quiet_hours' must have different start and end")
+    return start, end
+
+
+def _notify_settings(raw: Mapping[str, Any], env: Mapping[str, str]) -> NotifySettings | None:
+    nt = _table(raw, "notify")
+    w = "notify."
+    url = _get(nt, "url", str, "", w).strip()
+    if not url:
+        return None
+    kind = _get(nt, "kind", str, "webhook", w)
+    if kind not in NOTIFY_KINDS:
+        raise ValueError(f"config key 'notify.kind' must be one of {list(NOTIFY_KINDS)}")
+    check_notify_url(url, kind)
+    events = _get(nt, "events", list, list(NOTIFY_EVENTS), w)
+    if not all(isinstance(e, str) and e in NOTIFY_EVENTS for e in events):
+        raise ValueError(f"config key 'notify.events' must be a list drawn from {NOTIFY_EVENTS}")
+    timeout = float(_get(nt, "timeout_s", (int, float), 10.0, w))
+    if not 0 < timeout <= 120:
+        raise ValueError(
+            f"config key 'notify.timeout_s' must be above 0 and at most 120, got {timeout}"
+        )
+    secret = env.get("LANSCAPE_NOTIFY_SECRET") or _get(nt, "secret", str, "", w)
+    if secret and not (secret.isascii() and secret.isprintable() and secret.strip() == secret):
+        # It goes into an HTTP header; say which key without echoing the value.
+        raise ValueError(
+            "config key 'notify.secret' (or LANSCAPE_NOTIFY_SECRET) must be printable ASCII "
+            "without surrounding spaces"
+        )
+    return NotifySettings(
+        url=url,
+        kind=kind,
+        secret=secret or None,
+        events=tuple(dict.fromkeys(events)),
+        random_macs=_get(nt, "random_macs", bool, False, w),
+        hold_min=_int_in(nt, "hold_min", 5, 0, 1440, w),
+        quiet_hours=parse_quiet_hours(_get(nt, "quiet_hours", str, "", w)),
+        timeout_s=timeout,
+    )
 
 
 def load_settings(path: Path | None = None, env: Mapping[str, str] = os.environ) -> Settings:
@@ -297,4 +416,5 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] = os.environ)
         allowed_hosts=tuple(hosts),
         presence_grace_min=_opt_int_in(raw, "presence_grace_min", 1),
         mobile_presence_grace_min=_opt_int_in(raw, "mobile_presence_grace_min", 1),
+        notify=_notify_settings(raw, env),
     )

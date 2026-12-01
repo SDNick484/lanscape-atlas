@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lanscape_atlas.observation import payload_digest
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 class _Connection(sqlite3.Connection):

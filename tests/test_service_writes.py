@@ -46,6 +46,7 @@ def test_field_sets():
         "notes",
         "trust",
         "scan_policy",
+        "notify_presence",
     }
     assert PROVENANCE_FIELDS == {"name", "type", "icon"}
 

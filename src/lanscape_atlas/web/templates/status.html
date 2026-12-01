@@ -25,6 +25,28 @@
   </tbody>
 </table>
 </div>
+{% if notify %}
+<h2>Notifications</h2>
+<div class="table-wrap">
+<table id="notify-health">
+  <thead><tr><th>Target</th><th>Health</th><th>Sent</th><th>Failed</th><th>Dropped</th><th>Quiet hours</th><th>Waiting</th><th>Last OK</th><th>Last error</th></tr></thead>
+  <tbody>
+  <tr>
+    <td class="mono">{{ notify.target }}</td>
+    <td>{% if notify.consecutive_failures > 0 %}<span class="chip fail">failing</span>{% else %}<span class="chip ok">ok</span>{% endif %}</td>
+    <td class="num">{{ notify.sent }}</td>
+    <td class="num">{{ notify.failed }}</td>
+    <td class="num">{{ notify.dropped }}</td>
+    <td class="num">{{ notify.quiet }}</td>
+    <td class="num">{{ notify.queued }}</td>
+    <td class="mono">{{ notify.last_ok|ts or "never" }}</td>
+    <td>{% if notify.last_error %}<span class="error-text">{{ notify.last_error }}</span> <span class="muted mono">{{ notify.last_error_at|ts }}</span>{% endif %}</td>
+  </tr>
+  </tbody>
+</table>
+</div>
+<p class="muted">Counts since the last start. Dropped: the queue was full and the oldest waiting notification was discarded. Quiet hours: not sent because it fell inside <code>quiet_hours</code>.</p>
+{% endif %}
 {% if scanners %}
 <h2>Bluetooth scanners</h2>
 <div class="table-wrap">

@@ -2,7 +2,8 @@
 
 Everything lives on ``app.state`` (``conn``, ``events``, ``service``, ``oui``,
 ``ingestor``, ``runner``, ``collectors``, ``bluetooth`` (None without Home Assistant),
-``deep_scan_runner``, ``deep_scan_tasks``, ``mcp``) so later tasks can mount onto the same
+``notifier`` (None without ``[notify]``), ``deep_scan_runner``, ``deep_scan_tasks``,
+``mcp``) so later tasks can mount onto the same
 app. The web UI (``pages``) is installed here; its errors render as HTML,
 ``/api``/``/mcp`` errors as JSON. The MCP server
 (``lanscape_atlas.mcp_server``) is served at ``/mcp`` (and ``/mcp/``) with the
@@ -49,6 +50,7 @@ from lanscape_atlas.errors import Invalid, NotFound, classify, message_of, unexp
 from lanscape_atlas.events import EventBus
 from lanscape_atlas.ingest import Ingestor
 from lanscape_atlas.mcp_server import build_mcp
+from lanscape_atlas.notify import Notifier, stop_notifier
 from lanscape_atlas.oui import OuiDB
 from lanscape_atlas.presence import presence_timing
 from lanscape_atlas.scheduler import CollectorRunner, start_scheduler, stop_scheduler
@@ -477,15 +479,24 @@ def create_app(
         if settings.home_assistant is not None
         else None
     )
+    notifier = (
+        Notifier(settings.notify, service, ingestor, clock) if settings.notify is not None else None
+    )
+    if notifier is not None:
+        notifier.attach(events)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         sched = None
+        notify_task: asyncio.Task[None] | None = None
         try:
             if start_background:
                 sched = await start_scheduler(
                     settings, runner, collectors, service, bluetooth=bluetooth
                 )
+                if notifier is not None:
+                    # Its first pass runs before any scan has finished, so it sees them all.
+                    notify_task = asyncio.create_task(notifier.run(), name="notify")
             # Stateless + JSON responses: no per-client session state to lose behind a
             # proxy or on restart, and no long-lived SSE streams to buffer.
             mcp_server.streamable_http_app(
@@ -499,6 +510,7 @@ def create_app(
             await _cancel_tasks(app.state.deep_scan_tasks)
             if sched is not None:
                 await stop_scheduler(sched, collectors, runner=runner, bluetooth=bluetooth)
+            await stop_notifier(notify_task)
             if owns_conn:
                 db.close()
 
@@ -528,6 +540,7 @@ def create_app(
     app.state.runner = runner
     app.state.collectors = collectors
     app.state.bluetooth = bluetooth
+    app.state.notifier = notifier
     app.state.deep_scan_runner = run_nmap
     # device_id -> in-flight deep scan task (at most one per device).
     app.state.deep_scan_tasks = {}
