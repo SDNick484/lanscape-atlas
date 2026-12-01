@@ -70,6 +70,10 @@ explains the controls (open the first time, then it remembers whether you closed
   arrow keys and Enter (or click) to pick a result: the device is selected, centred at a
   zoom of at least 1.5, and pulses once. An exact IP or full MAC ranks first, then names
   that start with what you typed.
+  A plain pick makes that device the only selection; **Shift+Enter** (or Shift-click on a
+  result) adds it to the selection instead, and so does the *Add to selection* button
+  next to the box, which acts on the highlighted result. A status line says how many
+  devices are selected.
 - **Colours:** a device's fill is its room's colour (ten colours, repeated beyond ten
   rooms; the toolbar legend lists the rooms that have devices). The border still shows
   online / offline and selection.
@@ -79,6 +83,10 @@ explains the controls (open the first time, then it remembers whether you closed
   uplink, then connect each device behind it: once a device is wired by hand to a switch
   or hub, its dashed router line is hidden (routers, mesh nodes and access points keep
   theirs). Deleting the manual link brings the dashed line back.
+- **Connecting from the keyboard:** search for the first device and press Enter, search
+  for the second and press Shift+Enter, then Tab to *Connect selected* (the search box,
+  *Add to selection* and *Connect selected* are next to each other in the tab order) and
+  press Enter. No pointer is needed.
 
 ## Floor plan
 
@@ -112,7 +120,15 @@ The **Floor plan** page (`/floorplan`) puts devices on a map of your home.
   redraws that room. Rename rooms from the Rooms list. A device point must lie
   inside its room; a point on an edge counts as inside.
 - **Place devices.** Drag a device from the list onto a room, drag a placed device to
-  move it within its room, or select it and use the arrow keys. Nothing is written
+  move it within its room, or select it and use the arrow keys. To place a device
+  without a pointer, Tab to it in the *Not on the plan* list and press Enter (or
+  Space) to pick it up: a preview point appears in the device's room, or in the first
+  room with an outline. The arrow keys move the point (hold Shift for bigger steps; it
+  stays inside the room), Page Up and Page Down or the *Room* list in the "Placing"
+  card choose another room, Enter (or *Drop here*) drops it and Escape (or *Cancel*)
+  puts it back. The status line, which screen readers announce, says what happened,
+  and focus moves to the placed device so the arrow keys can nudge it further. Picking
+  up a device needs a room with an outline. Nothing is written
   until you press *Save changes*; *Discard* drops the pending edits. If another tab
   or Claude moved the same device in the meantime, the save is refused (409) and the
   page stays as it is with a message and two choices: *Keep editing* (your placements
