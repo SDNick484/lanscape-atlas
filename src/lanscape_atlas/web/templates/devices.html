@@ -28,6 +28,8 @@
   <button type="submit">Filter</button>
   <a href="{{ root }}/">Clear</a>
 </form>
+{% set qs = f.query() %}
+<p class="muted export">Download this filtered list (all matches, in this sort order): <a href="{{ root }}/devices/export.csv{% if qs %}?{{ qs }}{% endif %}">CSV</a> · <a href="{{ root }}/devices/export.json{% if qs %}?{{ qs }}{% endif %}">JSON</a></p>
 <div class="table-wrap">
 <table class="devices">
   <thead>

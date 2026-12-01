@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import re
@@ -1176,3 +1178,100 @@ def test_openapi_version_is_the_package_version(client: TestClient) -> None:
 
     spec = client.get("/api/openapi.json").json()
     assert spec["info"]["version"] == __version__
+
+
+# ----------------------------------------------------------- devices export
+
+EXPORT_HEADER = [
+    "id", "name", "trust", "online", "type", "icon", "ipv4", "macs", "vendor", "place",
+    "ap_node", "band", "services", "last_seen",
+]  # fmt: skip
+
+
+def _csv_rows(text: str) -> list[list[str]]:
+    return list(csv.reader(io.StringIO(text)))
+
+
+def test_devices_export_csv_respects_the_filter(client: TestClient, service: Service) -> None:
+    dev = _device(service, "Thermostat")
+    service.update_device("user", dev.id, {"trust": "unwanted"})
+    r = client.get("/devices/export.csv", params={"trust": "unwanted"})
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "text/csv; charset=utf-8"
+    assert r.headers["content-disposition"] == 'attachment; filename="devices.csv"'
+    rows = _csv_rows(r.text)
+    assert rows[0] == EXPORT_HEADER
+    assert [row[0] for row in rows[1:]] == [str(dev.id)]
+    assert rows[1][2] == "unwanted"
+    # The same filters on the JSON export give the same devices.
+    data = client.get("/devices/export.json", params={"trust": "unwanted"}).json()
+    assert [d["id"] for d in data] == [dev.id]
+
+
+def test_devices_export_is_not_capped_at_the_page_size(
+    client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lanscape_atlas.web import devices
+
+    monkeypatch.setattr(devices, "DEVICE_PAGE_SIZE", 10)
+    _add_placeholders(service, 25)
+    with service.lock:
+        total = q.count_devices(service.conn)
+    assert total > 25
+    assert len(_row_ids(client.get("/").text)) == 10
+    assert len(_csv_rows(client.get("/devices/export.csv").text)) - 1 == total
+    assert len(client.get("/devices/export.json").json()) == total
+
+
+def test_devices_export_keeps_the_sort(client: TestClient, service: Service) -> None:
+    _add_placeholders(service, 3)
+    params = {"q": "Extra", "sort": "name", "dir": "desc"}
+    rows = _csv_rows(client.get("/devices/export.csv", params=params).text)
+    assert [row[1] for row in rows[1:]] == ["Extra 002", "Extra 001", "Extra 000"]
+    data = client.get("/devices/export.json", params=params).json()
+    assert [d["name"] for d in data] == ["Extra 002", "Extra 001", "Extra 000"]
+
+
+def test_devices_export_neutralises_spreadsheet_formulas(
+    client: TestClient, service: Service
+) -> None:
+    hostile = ['=HYPERLINK("http://192.0.2.1")', "+SUM(1)", "-2+3", "@cmd"]
+    for name in hostile:
+        service.create_placeholder_device("user", name, "other")
+    rows = _csv_rows(client.get("/devices/export.csv").text)
+    names = {row[1] for row in rows[1:]}
+    for name in hostile:
+        assert "'" + name in names, name
+    # Every cell that opens with an apostrophe defuses a formula; no other cell starts with one.
+    for row in rows[1:]:
+        for cell in row:
+            assert not cell.startswith(("=", "+", "-", "@")), cell
+    # JSON is not opened by a spreadsheet, so its values stay as they are.
+    data = client.get("/devices/export.json", params={"q": "HYPERLINK"}).json()
+    assert [d["name"] for d in data] == [hostile[0]]
+
+
+def test_devices_export_json_shape_and_filename(client: TestClient) -> None:
+    r = client.get("/devices/export.json")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/json"
+    assert r.headers["content-disposition"] == 'attachment; filename="devices.json"'
+    data = r.json()
+    assert len(data) == 44
+    assert list(data[0]) == EXPORT_HEADER
+    assert isinstance(data[0]["macs"], list) and isinstance(data[0]["online"], bool)
+
+
+def test_devices_export_bad_filter_is_422(client: TestClient) -> None:
+    assert client.get("/devices/export.csv", params={"online": "maybe"}).status_code == 422
+    assert client.get("/devices/export.json", params={"online": "maybe"}).status_code == 422
+
+
+def test_devices_page_links_to_the_export_with_the_filters(client: TestClient) -> None:
+    html = client.get("/", params={"q": "nas", "sort": "name", "dir": "desc"}).text
+    assert 'href="/devices/export.csv?q=nas&amp;sort=name&amp;dir=desc"' in html
+    assert 'href="/devices/export.json?q=nas&amp;sort=name&amp;dir=desc"' in html
+    bare = client.get("/").text
+    assert 'href="/devices/export.csv"' in bare
+    export = html.split('class="muted export"')[1].split("</p>")[0]
+    assert "<script" not in export and "onclick" not in export

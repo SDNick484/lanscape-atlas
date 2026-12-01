@@ -31,6 +31,10 @@ ranges, not a real network.
   IPv4 or MAC, ranked as in the Topology search) instead of a long list. Both work without
   JavaScript: *Select all* is then a link, and the search shows the matches as buttons.
   `GET /api/v1/inbox` lists the same devices.
+- **Export** of the Devices list: the links under the filters download the current filter
+  and sort as CSV or JSON (`/devices/export.csv`, `/devices/export.json`). Every match is
+  included, not just the visible page. Spreadsheet formulas in names are defused with a leading
+  apostrophe in the CSV.
 - **Topology** view: router, mesh nodes, switches, devices. Discovered links are
   dashed, manual links solid; drag to arrange, add placeholders for unmanaged switches.
   See [Topology](#topology) below.
