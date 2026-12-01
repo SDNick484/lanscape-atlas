@@ -21,6 +21,7 @@ from lanscape_atlas.service import Service
 from lanscape_atlas.service import queries as q
 from lanscape_atlas.service.service import SHORT_TEXT_MAX
 from lanscape_atlas.web.deep_scan import start_deep_scan
+from lanscape_atlas.web.search import MAX_QUERY_LEN, search_all
 from lanscape_atlas.web.topology import (
     MAX_ID,
     BodyId,
@@ -130,6 +131,34 @@ def set_place(request: Request, device_id: PathId, body: PlaceBody) -> dict[str,
 @router.post("/interfaces/{interface_id}/claim")
 def claim_interface(request: Request, interface_id: PathId, body: ClaimBody) -> dict[str, int]:
     return {"batch_id": _service(request).claim_interface(ACTOR, interface_id, body.device_id)}
+
+
+@router.get("/inbox")
+def get_inbox(request: Request) -> list[dict[str, Any]]:
+    """The Inbox page's devices: ``trust='new'`` or only random-MAC interfaces.
+
+    Act on them with ``PATCH /devices/{id}``, ``POST /interfaces/{id}/claim`` and
+    ``DELETE /devices/{id}``, as on the page.
+    """
+    svc = _service(request)
+    with svc.lock:
+        rows = q.inbox(svc.conn, window_min=svc.ip_match_window_min)
+    return [asdict(r) for r in rows]
+
+
+@router.get("/search")
+def search(
+    request: Request, q_: Annotated[str, Query(alias="q", max_length=MAX_QUERY_LEN)] = ""
+) -> list[dict[str, Any]]:
+    """Ranked devices then matching rooms, as the floor plan's search box shows them.
+
+    Each device is ``{kind: "device", device_id, name, type}`` and each room
+    ``{kind: "room", place_id, name}``; an exact IPv4 or full MAC ranks first, then names
+    that start with the text. ``q`` is at most 100 characters (422 above); blank gives ``[]``.
+    """
+    svc = _service(request)
+    with svc.lock:
+        return search_all(svc.conn, q_, window_min=svc.ip_match_window_min)
 
 
 # --------------------------------------------------------------- deep scan

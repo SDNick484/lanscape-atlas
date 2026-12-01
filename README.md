@@ -25,7 +25,7 @@ ranges, not a real network.
   user > claude > collector.
 - **Inbox** for never-seen devices and unclaimed random-MAC interfaces, with quick
   actions to name, type, claim, mark known/unwanted, or forget a device (see
-  [Forgetting a device](#forgetting-a-device)).
+  [Forgetting a device](#forgetting-a-device)). `GET /api/v1/inbox` lists the same devices.
 - **Topology** view: router, mesh nodes, switches, devices. Discovered links are
   dashed, manual links solid; drag to arrange, add placeholders for unmanaged switches.
   See [Topology](#topology) below.
@@ -89,6 +89,18 @@ explains the controls (open the first time, then it remembers whether you closed
   for the second and press Shift+Enter, then Tab to *Connect selected* (the search box,
   *Add to selection* and *Connect selected* are next to each other in the tab order) and
   press Enter. No pointer is needed.
+
+HTTP: `GET /api/v1/topology` returns `{nodes, edges, places}` (the Topology page's graph),
+`PUT /api/v1/topology/layout` saves node positions, `POST /api/v1/devices/placeholder`
+adds a placeholder, and `POST /api/v1/links` and `DELETE /api/v1/links/{id}` add and remove
+a manual link. MCP: `get_topology`, `add_placeholder`, `add_link` and `remove_link`, with
+the same limits and the same undo. Only the manual links (integer ids) can be removed;
+the dashed ones are derived from the router. Saved node positions are a page preference
+and have no MCP tool.
+
+`GET /api/v1/search?q=` is the ranked search the pages use: devices (`kind: "device"`,
+`device_id`, `name`, `type`) in the Topology order, then rooms whose name contains the text
+(`kind: "room"`, `place_id`, `name`). `q` is at most 100 characters; blank gives `[]`.
 
 ## Floor plan
 
@@ -216,9 +228,12 @@ The **Floor plan** page (`/floorplan`) puts devices on a map of your home.
   and its list entry; an unassigned device shows its list entry; a room is zoomed to fit
   and highlighted. Devices are ranked as on Topology (`GET /floorplan/search?q=`).
 
-HTTP: `GET /api/v1/floorplan` returns the plan, rooms and device placements,
-`PUT /api/v1/floorplan/rooms` saves a room, and `POST /api/v1/floorplan/placements`
-saves placements (with `based_on` batch ids for stale-write detection).
+HTTP: `GET /api/v1/floorplan` returns the plan, rooms and device placements (the plan
+has no `file_name`, as in MCP),
+`PUT /api/v1/floorplan/rooms` saves a room, `PUT /api/v1/floorplan/rooms/{id}/name` with
+`{"name": ...}` renames one (404 unknown room, 422 a blank or taken name), and
+`POST /api/v1/floorplan/placements` saves placements (with `based_on` batch ids for
+stale-write detection). MCP: `save_room` and `rename_room` do the same, with actor `claude`.
 
 MCP: `get_floor_plan` and `place_devices` are **text only**. They return room names,
 polygons and device positions; image bytes and file paths are never served, so the
@@ -407,8 +422,12 @@ device") are stored for the hide (a device you once claimed keeps its address in
 claim's History entry). Hidden devices are listed on the **Status** page under **Hidden
 Bluetooth devices**, each with an **Unhide** button; a hide is also in History and can be
 undone. API: `POST /api/v1/ble/hide` with `{"identity": ...}` (a current candidate),
-`GET /api/v1/ble/hidden` and `DELETE /api/v1/ble/hidden/{id}`. MCP: `hide_ble`. Claiming a
+`GET /api/v1/ble/hidden` and `DELETE /api/v1/ble/hidden/{id}`. MCP: `hide_ble`,
+`list_ble_hidden` (the ids) and `unhide_ble`. Claiming a
 hidden device through the API or MCP unhides it, in the same undoable batch.
+
+To detach a claim, the API is `DELETE /api/v1/ble/identities/{id}` and MCP is `unclaim_ble`,
+with the identity ids from `get_ble_identities(device_id)`.
 
 ### Linking scanners
 
@@ -417,7 +436,9 @@ Room-level location comes from where each proxy is. On the **Status** page, unde
 device a room on the floor plan. The page suggests devices whose name matches the proxy
 or whose Wi-Fi MAC plus 2 equals the proxy's Bluetooth address (an ESP32's Bluetooth MAC
 is usually its Wi-Fi MAC plus 2). An unlinked scanner still records sightings, but
-without a room.
+without a room. API: `GET /api/v1/ble/scanners` and
+`PUT /api/v1/ble/scanners/{id}/device` with `{"device_id": ...}` (null unlinks). MCP:
+`list_ble_scanners` and `link_scanner`.
 
 ### What is findable
 
@@ -873,7 +894,14 @@ claude mcp add --transport http atlas https://atlas.example.com/mcp \
 
 Tools: `find_device`, `list_devices`, `get_device`, `list_services`, `update_device`,
 `claim_interface`, `set_place`, `forget_device`, `run_deep_scan`, `recent_changes`, `undo`,
-`get_floor_plan`, `place_devices`, `where_is`, `ble_candidates`, `claim_ble`, `hide_ble`.
+`get_floor_plan`, `place_devices`, `where_is`, `ble_candidates`, `claim_ble`, `hide_ble`,
+`get_ble_identities`, `unclaim_ble`, `list_ble_hidden`, `unhide_ble`, `list_ble_scanners`,
+`link_scanner`, `get_topology`, `add_placeholder`, `add_link`, `remove_link`, `save_room`,
+`rename_room`, `get_collector_status`.
+
+`get_collector_status` is `GET /api/v1/collectors`: per collector, when it last worked, its
+last (redacted) error and how many runs in a row have failed. Drawing on the floor plan,
+the plan image, its scale, units and layout, and the nightly expiry jobs are not tools.
 
 Everything Claude writes is recorded with actor `claude`. It appears in History as
 its own batch and can be undone like any other change. Tool output never includes

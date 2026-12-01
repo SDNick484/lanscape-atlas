@@ -139,3 +139,43 @@ def test_token_required_when_configured(client_with_token: TestClient) -> None:
     assert client_with_token.get("/api/v1/floorplan").status_code == 200
     anon = TestClient(client_with_token.app)
     assert anon.get("/api/v1/floorplan", headers={"Host": "testserver"}).status_code == 401
+
+
+def test_get_never_shows_the_stored_file_name(client: TestClient, db: sqlite3.Connection) -> None:
+    with db:
+        db.execute(
+            "INSERT INTO floor_plan(id, width, height, sha256, file_name, updated_at)"
+            " VALUES (1, 1600, 1200, ?, 'secret-name.png', '2026-01-01T00:00:00Z')",
+            ("ab" * 32,),
+        )
+    r = client.get("/api/v1/floorplan")
+    plan = r.json()["plan"]
+    assert set(plan) == {"width", "height", "updated_at", "blank", "width_mm", "units"}
+    assert plan["blank"] is False
+    assert "secret-name" not in r.text and "file_name" not in r.text
+
+
+def test_rename_room(client: TestClient, db: sqlite3.Connection, seeded_room: int) -> None:
+    url = f"/api/v1/floorplan/rooms/{seeded_room}/name"
+    r = client.put(url, json={"name": "  Renamed  "})
+    assert r.status_code == 200 and r.json()["batch_id"] > 0
+    actor = db.execute("SELECT actor FROM batch WHERE id = ?", (r.json()["batch_id"],)).fetchone()
+    assert actor[0] == "user"
+    rooms = {x["id"]: x["name"] for x in client.get("/api/v1/floorplan").json()["rooms"]}
+    assert rooms[seeded_room] == "Renamed"
+    assert client.put(url, json={"name": "Renamed"}).json() == {"batch_id": 0}
+
+
+def test_rename_room_errors(client: TestClient, db: sqlite3.Connection, seeded_room: int) -> None:
+    other = client.put("/api/v1/floorplan/rooms", json={"name": "Other", "polygon": SQ_POINTS})
+    assert other.status_code == 200
+    url = f"/api/v1/floorplan/rooms/{seeded_room}/name"
+    taken = client.put(url, json={"name": "Other"})
+    assert taken.status_code == 422 and "already exists" in taken.json()["detail"]
+    assert client.put(url, json={"name": "   "}).status_code == 422
+    assert client.put(url, json={"name": "x" * 201}).status_code == 422
+    assert client.put(url, json={"name": "A", "actor": "claude"}).status_code == 422
+    assert client.put("/api/v1/floorplan/rooms/99999/name", json={"name": "A"}).status_code == 404
+    assert client.put("/api/v1/floorplan/rooms/0/name", json={"name": "A"}).status_code == 422
+    big = client.put(f"/api/v1/floorplan/rooms/{2**63}/name", json={"name": "A"})
+    assert big.status_code == 422

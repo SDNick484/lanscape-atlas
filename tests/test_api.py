@@ -904,3 +904,68 @@ def test_bare_key_and_value_errors_are_logged_500s(
     assert len(records) == 1
     assert records[0].exc_info is not None and records[0].exc_info[1] is exc
     assert "GET /api/v1/devices/1" in records[0].getMessage()
+
+
+# ------------------------------------------------------------ inbox, search
+
+
+def test_inbox_lists_new_and_random_mac_devices(client: TestClient, db: sqlite3.Connection) -> None:
+    rows = client.get("/api/v1/inbox").json()
+    expected = q.inbox(db, window_min=60)
+    assert rows and {r["id"] for r in rows} == {d.id for d in expected}
+    assert all(set(r) >= {"id", "name", "type", "trust", "ipv4", "macs"} for r in rows)
+    # Marking a "new" device known takes it out of the inbox, as on the page.
+    new = next(r for r in rows if r["trust"] == "new")
+    patch = client.patch(f"/api/v1/devices/{new['id']}", json={"fields": {"trust": "known"}})
+    assert patch.status_code == 200
+    assert new["id"] not in {d.id for d in q.inbox(db, window_min=60) if d.trust == "new"}
+
+
+def test_search_ranks_devices_then_rooms(client: TestClient) -> None:
+    d = _device_with_ip(client)
+    hits = client.get("/api/v1/search", params={"q": d["ipv4"]}).json()
+    assert hits[0] == {
+        "kind": "device",
+        "device_id": d["id"],
+        "name": (d["name"] or "").strip(),
+        "type": d["type"],
+    }
+    assert (
+        client.put(
+            "/api/v1/floorplan/rooms",
+            json={
+                "name": "Search Room",
+                "polygon": [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5], [0.1, 0.5]],
+            },
+        ).status_code
+        == 200
+    )
+    rooms = [
+        h
+        for h in client.get("/api/v1/search", params={"q": "search r"}).json()
+        if h["kind"] == "room"
+    ]
+    assert [(r["name"], set(r)) for r in rooms] == [("Search Room", {"kind", "place_id", "name"})]
+    # The same answer as the floor plan page's search box.
+    assert (
+        client.get("/floorplan/search", params={"q": "search r"}).json()
+        == client.get("/api/v1/search", params={"q": "search r"}).json()
+    )
+
+
+def test_search_blank_and_too_long(client: TestClient) -> None:
+    assert client.get("/api/v1/search").json() == []
+    assert client.get("/api/v1/search", params={"q": "   "}).json() == []
+    assert client.get("/api/v1/search", params={"q": "x" * 100}).status_code == 200
+    assert client.get("/api/v1/search", params={"q": "x" * 101}).status_code == 422
+
+
+def test_inbox_and_search_require_token(
+    tmp_path: Path, db: sqlite3.Connection, clock: FixedClock
+) -> None:
+    app = _make_app(tmp_path, db, clock, token=TOKEN)
+    with TestClient(app) as c:
+        for path in ("/api/v1/inbox", "/api/v1/search?q=a"):
+            assert c.get(path).status_code == 401, path
+            ok = c.get(path, headers={"Authorization": f"Bearer {TOKEN}"})
+            assert ok.status_code == 200, path
