@@ -549,3 +549,39 @@ def test_prune_history_leaves_every_remaining_undo_unchanged(seed, tmp_path, db,
         assert now[bid] == was[bid], (seed, bid)
     before.close()
     after.close()
+
+
+def test_undo_of_a_bulk_trust_change_is_one_undo(svc, make_device, events):
+    a, b, c = make_device(), make_device(), make_device(trust="known")
+    svc.update_device("user", b, {"name": "Plug"})
+    before = _source(svc, "device", a, "trust")
+    batch = svc.set_trust("user", [a, b, c], "unwanted")
+    assert svc.conn.execute("select count(*) from batch where id > ?", (batch,)).fetchone()[0] == 0
+
+    undo = svc.undo("user", batch)
+
+    trust = dict(svc.conn.execute("select id, trust from device").fetchall())
+    assert trust == {a: "new", b: "new", c: "known"}
+    assert _source(svc, "device", a, "trust") == before  # provenance restored too
+    assert _name(svc, b) == "Plug"  # the earlier batch is untouched
+    row = svc.conn.execute("select undoes_batch_id from batch where id=?", (undo,)).fetchone()
+    assert row[0] == batch
+    assert events.recorded[-1].payload == {"batch_id": undo, "actor": "user"}
+    # Undone once: a second undo is refused; undoing the undo re-applies all of it.
+    with pytest.raises(ValueError):
+        svc.undo("user", batch)
+    svc.undo("user", undo)
+    trust = dict(svc.conn.execute("select id, trust from device").fetchall())
+    assert trust == {a: "unwanted", b: "unwanted", c: "unwanted"}
+
+
+def test_undo_of_a_bulk_trust_change_conflicts_per_device(svc, make_device):
+    a, b = make_device(), make_device()
+    batch = svc.set_trust("user", [a, b], "known")
+    later = svc.update_device("user", b, {"trust": "unwanted"})
+
+    with pytest.raises(UndoConflict) as exc:
+        svc.undo("user", batch)
+
+    assert later in exc.value.conflicting
+    assert svc.conn.execute("select trust from device where id=?", (a,)).fetchone()[0] == "known"

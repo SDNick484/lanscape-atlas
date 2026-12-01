@@ -12,7 +12,7 @@ import json
 import math
 import sqlite3
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
 from typing import Any
@@ -32,6 +32,9 @@ _MERGE_FIELDS = ("name", "type", "icon", "place_id", "owner", "notes", "pos_x", 
 _POINT_FIELDS = ("pos_x", "pos_y")
 
 TRUST_VALUES = frozenset({"known", "new", "unwanted"})
+# Most devices one ``set_trust`` call takes, so a batch (one change row per device) stays
+# readable in History and the Undo conflict check stays cheap.
+BULK_TRUST_MAX = 500
 SCAN_POLICY_VALUES = frozenset({"normal", "never"})
 LINK_KINDS = frozenset({"wired", "wifi", "mesh_backhaul"})
 WRITE_ACTORS = frozenset({"user", "claude", "system"})
@@ -434,6 +437,42 @@ class ServiceCore:
                 for field, value in changed.items():
                     self._write_field(
                         batch_id, "device", device_id, field, row[field], value, actor
+                    )
+        self._publish(batch_id, actor)
+        return batch_id
+
+    def set_trust(self, actor: str, device_ids: Sequence[int], trust: str) -> int:
+        """Set ``trust`` on several devices in one batch; returns the batch id, or 0.
+
+        One ``BEGIN IMMEDIATE`` transaction, one ``batch`` (so History shows one entry
+        and one Undo reverses all of it) and one ``change.applied`` event. Devices that
+        already have ``trust`` are left alone; when none needs the change nothing is
+        written and the result is 0. Duplicate ids count once.
+
+        ``Invalid`` for an unknown ``trust`` value, no ids, a non-integer id, or more
+        than ``BULK_TRUST_MAX`` distinct ids; ``NotFound`` for an unknown device. Nothing
+        is written on refusal, even if only the last id is unknown.
+        """
+        self._check_actor(actor)
+        if trust not in TRUST_VALUES:
+            raise Invalid(f"trust must be one of {sorted(TRUST_VALUES)}, got {trust!r}")
+        for device_id in device_ids:
+            if not isinstance(device_id, int) or isinstance(device_id, bool):
+                raise Invalid(f"device ids must be integers, got {device_id!r}")
+        ids = list(dict.fromkeys(device_ids))
+        if not ids:
+            raise Invalid("choose at least one device")
+        if len(ids) > BULK_TRUST_MAX:
+            raise Invalid(f"at most {BULK_TRUST_MAX} devices at once, got {len(ids)}")
+        batch_id = 0
+        with self._write_txn():
+            rows = [self._device_row(device_id) for device_id in ids]
+            todo = [row for row in rows if row["trust"] != trust]
+            if todo:
+                batch_id = self.begin_batch(actor)
+                for row in todo:
+                    self._write_field(
+                        batch_id, "device", row["id"], "trust", row["trust"], trust, actor
                     )
         self._publish(batch_id, actor)
         return batch_id

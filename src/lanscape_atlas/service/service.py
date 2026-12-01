@@ -6,7 +6,7 @@ change capture the ``field_source`` row as it was *before* the write so undo
 (Task 6) can restore provenance as well as values. Values are stored as JSON
 text so ``None`` and numbers round-trip.
 
-Transactions: the public user-facing writes (``update_device``, ``set_place``,
+Transactions: the public user-facing writes (``update_device``, ``set_trust``, ``set_place``,
 ``add_link``, ``remove_link``, ``create_placeholder_device``, ``claim_interface``,
 ``forget_device``, ``claim_ble``, ``unclaim_ble``, ``hide_ble``, ``unhide_ble``, ``link_scanner``,
 ``place_devices``, ``save_shapes``, ``undo``) each own one ``BEGIN IMMEDIATE``
