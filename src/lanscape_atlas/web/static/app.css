@@ -208,6 +208,7 @@ form.inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .topo-status { min-height: 1.45em; margin: 0 0 6px; font-size: 12.5px; color: var(--muted); }
 .topo-body { position: relative; }
 .topo-canvas {
+  position: relative; /* what Cytoscape's own injected stylesheet would add; see topology.html */
   height: calc(100vh - 230px);
   min-height: 420px;
   background: var(--surface);

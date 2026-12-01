@@ -1002,6 +1002,15 @@ lanscape-atlas has no accounts of its own. Choose one of these setups:
    renaming devices, changing trust, deleting links and triggering scans. Use it only
    on a network you fully trust, and never expose the port to the internet.
 
+**Response headers.** Every response carries `Content-Security-Policy` (`default-src 'self'`,
+`frame-ancestors 'none'`, `base-uri 'none'`, `object-src 'none'`, `form-action 'self'`),
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and
+`X-Frame-Options: DENY`. Device names come from the network (mDNS, SSDP, Bluetooth), so
+the policy keeps a missed escape from becoming script: there is no inline script or style,
+and nothing loads from another site. `/docs` additionally allows `data:` images, which the
+Swagger UI stylesheet uses. The floor plan image keeps its own stricter policy. A reverse
+proxy may add headers of its own; it need not repeat these.
+
 **The service account and the installer.** The app runs as the unprivileged
 `lanscape` user, which owns `/var/lib/lanscape-atlas` and can therefore put a symbolic
 link (or a hard link) anywhere in it. `deploy/setup-alpine.sh` runs as root, so it never

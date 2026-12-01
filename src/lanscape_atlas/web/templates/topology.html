@@ -51,6 +51,10 @@
   <p id="topo-status" class="topo-status" role="status" aria-live="polite"></p>
   <div class="topo-body">
     <div id="cy" class="topo-canvas" tabindex="0" aria-label="Network topology graph"></div>
+    {#- Cytoscape injects an inline <style> for its container unless an element with this id
+        exists, and the Content-Security-Policy blocks inline styles. .topo-canvas has the same
+        rule (position: relative) in app.css. -#}
+    <span id="__________cytoscape_stylesheet" hidden></span>
     <aside id="topo-panel" class="card topo-panel" hidden>
       <h2 id="topo-panel-name"></h2>
       <dl>
