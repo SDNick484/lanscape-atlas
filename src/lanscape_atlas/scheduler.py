@@ -319,8 +319,21 @@ class CollectorRunner:
 # ---------------------------------------------------------------------- jobs
 
 
-async def _prune_job(service: Service, days: int, ble_days: int) -> None:
-    """Nightly prune; each prune runs even if the other fails."""
+async def _prune_job(
+    service: Service,
+    days: int,
+    ble_days: int,
+    device_days: int = 0,
+    lease_days: int = 0,
+    service_days: int = 0,
+) -> None:
+    """Nightly prune; each prune runs even if another fails.
+
+    ``device_days``, ``lease_days`` and ``service_days`` are the expiry settings
+    (``Settings.uncurated_device_retention_days`` and friends); ``0`` skips that rule.
+    Devices go first, so the leases and services of a forgotten device leave with it
+    (logged), and the other two only see what remains.
+    """
     try:
         n = await run_blocking(service.prune_observations, days)
         log.info("pruned %d observations older than %d days", n, days)
@@ -331,6 +344,24 @@ async def _prune_job(service: Service, days: int, ble_days: int) -> None:
         log.info("pruned %d BLE sightings older than %d days", n, ble_days)
     except Exception:  # noqa: BLE001
         log.exception("BLE sighting prune failed")
+    if device_days:
+        try:
+            n = await run_blocking(service.expire_uncurated_devices, device_days)
+            log.info("forgot %d never-curated devices unseen for %d days", n, device_days)
+        except Exception:  # noqa: BLE001
+            log.exception("expiry of never-curated devices failed")
+    if lease_days:
+        try:
+            n = await run_blocking(service.prune_closed_leases, lease_days)
+            log.info("pruned %d closed IP leases older than %d days", n, lease_days)
+        except Exception:  # noqa: BLE001
+            log.exception("closed IP lease prune failed")
+    if service_days:
+        try:
+            n = await run_blocking(service.prune_services, service_days)
+            log.info("pruned %d services not seen for %d days", n, service_days)
+        except Exception:  # noqa: BLE001
+            log.exception("stale service prune failed")
 
 
 async def _presence_job(ingestor: Ingestor) -> None:
@@ -391,7 +422,14 @@ async def start_scheduler(
     sched.add_job(
         _prune_job,
         CronTrigger(hour=PRUNE_HOUR, minute=PRUNE_MINUTE, timezone=tz),
-        args=[service, settings.observation_retention_days, settings.bluetooth.retention_days],
+        args=[
+            service,
+            settings.observation_retention_days,
+            settings.bluetooth.retention_days,
+            settings.uncurated_device_retention_days,
+            settings.closed_lease_retention_days,
+            settings.service_retention_days,
+        ],
         id="prune",
         name="prune",
         **cron_job,

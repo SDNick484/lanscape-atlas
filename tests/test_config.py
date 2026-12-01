@@ -205,6 +205,9 @@ def test_settings_repr_hides_ha_token(tmp_path: Path) -> None:
         ("observation_retention_days = 0\n", "observation_retention_days"),
         ("observation_retention_days = -3\n", "observation_retention_days"),
         ("ip_match_window_min = 0\n", "ip_match_window_min"),
+        ("uncurated_device_retention_days = -1\n", "uncurated_device_retention_days"),
+        ("closed_lease_retention_days = -1\n", "closed_lease_retention_days"),
+        ("service_retention_days = -1\n", "service_retention_days"),
         ("[collectors.arp]\ninterval_s = 0\n", "collectors.arp.interval_s"),
         ("[collectors.arp]\ntimeout_s = 0\n", "collectors.arp.timeout_s"),
         ("[collectors.arp]\ntimeout_s = -1.5\n", "collectors.arp.timeout_s"),
@@ -328,3 +331,43 @@ def test_presence_grace_keys_are_not_flagged_unknown(
     with caplog.at_level("WARNING", logger="lanscape_atlas.config"):
         load_settings(p, env={})
     assert [r for r in caplog.records if r.name == "lanscape_atlas.config"] == []
+
+
+def test_expiry_settings_default_to_30_days(tmp_path: Path) -> None:
+    s = load_settings(tmp_path / "missing.toml", env={})
+    assert (
+        s.uncurated_device_retention_days,
+        s.closed_lease_retention_days,
+        s.service_retention_days,
+    ) == (30, 30, 30)
+
+
+def test_expiry_settings_accept_zero_for_never_and_other_values(tmp_path: Path) -> None:
+    body = (
+        "uncurated_device_retention_days = 0\nclosed_lease_retention_days = 7\n"
+        "service_retention_days = 90\n"
+    )
+    s = load_settings(_ha(tmp_path, body), env={})
+    assert s.uncurated_device_retention_days == 0
+    assert (s.closed_lease_retention_days, s.service_retention_days) == (7, 90)
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["uncurated_device_retention_days", "closed_lease_retention_days", "service_retention_days"],
+)
+def test_expiry_settings_must_be_ints(tmp_path: Path, key: str) -> None:
+    with pytest.raises(ValueError, match=rf"config key '{key}' must be int"):
+        load_settings(_ha(tmp_path, f'{key} = "30"\n'), env={})
+
+
+def test_example_config_documents_the_expiry_settings() -> None:
+    text = (ROOT / "config.example.toml").read_text()
+    s = load_settings(ROOT / "config.example.toml", env={})
+    for key in (
+        "uncurated_device_retention_days",
+        "closed_lease_retention_days",
+        "service_retention_days",
+    ):
+        assert f"\n{key} = 30\n" in text
+        assert getattr(s, key) == 30

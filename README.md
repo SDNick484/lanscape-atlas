@@ -57,6 +57,8 @@ returns the `batch_id`.
 - A device that is seen on the network again comes back as a **new** device in the Inbox,
   not as the one you forgot. Once that has happened Undo is refused (the interface now
   belongs to the new device); merge the new device with *claim* instead.
+- Devices nobody ever curated are forgotten automatically after a while; see
+  [Expiry of old inventory](#expiry-of-old-inventory).
 
 ## Topology
 
@@ -70,6 +72,10 @@ explains the controls (open the first time, then it remembers whether you closed
   arrow keys and Enter (or click) to pick a result: the device is selected, centred at a
   zoom of at least 1.5, and pulses once. An exact IP or full MAC ranks first, then names
   that start with what you typed.
+  A plain pick makes that device the only selection; **Shift+Enter** (or Shift-click on a
+  result) adds it to the selection instead, and so does the *Add to selection* button
+  next to the box, which acts on the highlighted result. A status line says how many
+  devices are selected.
 - **Colours:** a device's fill is its room's colour (ten colours, repeated beyond ten
   rooms; the toolbar legend lists the rooms that have devices). The border still shows
   online / offline and selection.
@@ -79,6 +85,10 @@ explains the controls (open the first time, then it remembers whether you closed
   uplink, then connect each device behind it: once a device is wired by hand to a switch
   or hub, its dashed router line is hidden (routers, mesh nodes and access points keep
   theirs). Deleting the manual link brings the dashed line back.
+- **Connecting from the keyboard:** search for the first device and press Enter, search
+  for the second and press Shift+Enter, then Tab to *Connect selected* (the search box,
+  *Add to selection* and *Connect selected* are next to each other in the tab order) and
+  press Enter. No pointer is needed.
 
 ## Floor plan
 
@@ -112,7 +122,15 @@ The **Floor plan** page (`/floorplan`) puts devices on a map of your home.
   redraws that room. Rename rooms from the Rooms list. A device point must lie
   inside its room; a point on an edge counts as inside.
 - **Place devices.** Drag a device from the list onto a room, drag a placed device to
-  move it within its room, or select it and use the arrow keys. Nothing is written
+  move it within its room, or select it and use the arrow keys. To place a device
+  without a pointer, Tab to it in the *Not on the plan* list and press Enter (or
+  Space) to pick it up: a preview point appears in the device's room, or in the first
+  room with an outline. The arrow keys move the point (hold Shift for bigger steps; it
+  stays inside the room), Page Up and Page Down or the *Room* list in the "Placing"
+  card choose another room, Enter (or *Drop here*) drops it and Escape (or *Cancel*)
+  puts it back. The status line, which screen readers announce, says what happened,
+  and focus moves to the placed device so the arrow keys can nudge it further. Picking
+  up a device needs a room with an outline. Nothing is written
   until you press *Save changes*; *Discard* drops the pending edits. If another tab
   or Claude moved the same device in the meantime, the save is refused (409) and the
   page stays as it is with a message and two choices: *Keep editing* (your placements
@@ -458,7 +476,7 @@ cd lanscape-atlas
 
 # Application and virtualenv
 python3 -m venv /opt/lanscape-atlas/venv
-/opt/lanscape-atlas/venv/bin/pip install .
+/opt/lanscape-atlas/venv/bin/pip install -c constraints.txt .
 
 # Service user, group and data directory
 addgroup -S lanscape
@@ -572,8 +590,9 @@ other services.
 Each run does everything that needs the network while the installed version is still
 running: it fetches and checks out `--ref` (default `main`), then downloads and builds
 the app and its dependencies as wheels (`pip wheel`, into a temporary directory under
-`/opt/lanscape-atlas`). If GitHub or PyPI cannot be reached, or a dependency has no
-usable wheel, the run ends there and the service was never stopped. Only then does it
+`/opt/lanscape-atlas`) at the versions pinned in the checkout's `constraints.txt`. If
+GitHub or PyPI cannot be reached, or a dependency has no usable wheel, the run ends
+there and the service was never stopped. Only then does it
 stop the service, install from those wheels (no network), back up the database (as
 `lanscape`; last three kept) when the code changed, render `config.toml` from `setup.env`, migrate and
 start the service. It finishes by refreshing the vendor list (`update-oui`; a failed
@@ -592,6 +611,15 @@ is in `/var/lib/lanscape-atlas/backups`). It reports the service as started only
 service that was not running when the script began is not started by a failed run.
 
 Other things a run takes care of:
+
+- **Dependency versions.** `constraints.txt` pins every dependency, direct and
+  transitive, to the version CI tested (all three CI Python versions and the Alpine job,
+  which has no compiler). Both the wheel build and the install use it (`-c`), so an
+  upgrade moves the installed dependencies to that set, including security fixes, and a
+  rebuilt virtualenv gets the same set rather than whatever PyPI serves that day. A
+  checkout without the file stops the run before the service is touched. Nothing
+  outside the pinned set is upgraded (no `--upgrade`). Setting up by hand, pass the
+  same file: `pip install -c constraints.txt .`.
 
 - **One run at a time.** A run holds `/run/lanscape-atlas-setup.lock` (a directory with
   its PID) from after the first config check until it exits; a second run stops with the
@@ -680,6 +708,9 @@ point.
 | `bind_port` | `8720` | Port `serve` listens on |
 | `scan_interface` | `eth0` | Interface `arp-scan` uses |
 | `observation_retention_days` | `3` | Days of raw observations kept, pruned nightly. Device history does not depend on them; about 40 MB a day per 100 devices |
+| `uncurated_device_retention_days` | `30` | Days after last seen that a never-curated device is forgotten, checked nightly; `0` never. See [Expiry of old inventory](#expiry-of-old-inventory) |
+| `closed_lease_retention_days` | `30` | Days a closed IP lease is kept after it was last seen; `0` never |
+| `service_retention_days` | `30` | Days after last seen that a service (port) row is dropped; `0` never |
 | `ip_match_window_min` | `10` | Window for correlating an IP-only sighting to a known device |
 | `api_token` | unset | Static bearer token required for `/api` and `/mcp` |
 | `allowed_hosts` | `[]` | Extra `Host` headers the app accepts (with or without `api_token`) |
@@ -728,7 +759,7 @@ the sweep by at most one grace period.
 
 Values are checked when the file loads and an out-of-range one stops startup with a
 message naming the key: `bind_port` 1 to 65535; `observation_retention_days` and
-`ip_match_window_min` at least 1; `interval_s` at least 1; `timeout_s` above 0.
+`ip_match_window_min` at least 1; the three retention keys above at least 0; `interval_s` at least 1; `timeout_s` above 0.
 
 A key that is not recognised (a typo, or one from an older release) does not stop
 startup. Atlas logs one warning per key naming the key and its table, e.g.
@@ -737,6 +768,30 @@ startup. Atlas logs one warning per key naming the key and its table, e.g.
 Secrets can come from the environment instead of the file:
 `LANSCAPE_ROUTER_PASSWORD`, `LANSCAPE_API_TOKEN`. `LANSCAPE_DATA_DIR` moves the data
 directory.
+
+### Expiry of old inventory
+
+The nightly prune (04:41 server time, with the observation and Bluetooth prunes) also
+ages out what nobody curated. Each rule has its own setting and `0` turns it off.
+
+- **Devices** (`uncurated_device_retention_days`): a device is forgotten when it is still
+  `new`, offline, normally scanned, has no owner, notes, room, floor-plan point or roaming
+  flag, no field set by you or Claude (a name a collector found does not count), and no
+  interface has been seen for that many days. Trusting, renaming, placing or otherwise
+  editing a device keeps it for good. A device with manual links, Bluetooth identities or
+  a linked Bluetooth scanner is skipped.
+- **Closed leases** (`closed_lease_retention_days`): rows for addresses a device no longer
+  has, deleted that many days after they were last seen. Open leases are never touched.
+- **Services** (`service_retention_days`): a port the scanner has not seen open for that
+  many days is dropped, so closed ports stop counting toward a device's service count. A
+  service that a claim moved or merged stays, so Undo of that claim keeps working.
+
+Only the device expiry is in History: one batch per night with actor `system`, covering
+every device forgotten that night, and **Undo** restores them all (see *Forgetting a
+device*). At most 100 devices are forgotten per night so a first run on a large backlog
+does not bury History; the rest go on the following nights. Leases and services are
+collector data like observations and are deleted without a History entry. The defaults
+are conservative: with the nightly scan a live service is seen again within a day.
 
 ### `allowed_hosts`
 
@@ -847,7 +902,7 @@ through that repository's sync tooling.
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install -e '.[dev]'
+.venv/bin/pip install -c constraints.txt -e '.[dev]'
 .venv/bin/pytest
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/mypy src
@@ -857,6 +912,27 @@ python3 -m venv .venv
 
 CI runs ruff, mypy, pytest and the leak check, and the browser tests in a separate
 job. Tests never touch the network.
+
+### Dependency versions
+
+`constraints.txt` is the set CI installs (`-c constraints.txt` in every job) and
+`deploy/setup-alpine.sh` deploys. `pyproject.toml` keeps the ranges; the file pins the
+exact versions. It is generated with [uv](https://docs.astral.sh/uv/) and is one file for
+Python 3.12, 3.13 and 3.14 (`--universal` adds environment markers where a package
+differs):
+
+```sh
+uv pip compile pyproject.toml --extra dev --extra browser --universal --upgrade \
+    -o constraints.txt
+```
+
+Without `--upgrade` uv keeps the pins already in the file and only adds what is new, which
+is what to use after adding a dependency to `pyproject.toml`. The scheduled workflow
+`.github/workflows/constraints.yml` runs the command with `--upgrade` every week and opens
+a pull request when a version moved; the Alpine job in that PR shows whether every new
+version still has a musl wheel. `tests/test_constraints.py` fails when `pyproject.toml`
+and the file disagree. `asusrouter` has an upper bound in `pyproject.toml` because the
+collector imports its internal modules: raise it by hand and run the tests.
 
 The Playwright tests in `tests/browser` drive the UI in Chromium. They are skipped
 unless Playwright and a browser are installed:

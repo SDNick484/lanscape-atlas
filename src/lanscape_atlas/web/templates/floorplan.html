@@ -138,7 +138,9 @@
         Shift locks a wall to 0°, 45° or 90°; Alt stops snapping while held. Changes are kept until you
         press <em>Save changes</em>.</p>
       </div>
-      <p class="muted fp-help">Drag devices from the list onto a room. Drag a placed device to move it
+      <p class="muted fp-help">Drag devices from the list onto a room, or Tab to one and press <em>Enter</em>:
+      the arrow keys move it, Page Up and Page Down (or the Room list) change room,
+      <em>Enter</em> drops it and <em>Escape</em> cancels. Drag a placed device to move it
       within its room, or select it and use the arrow keys. Changes are kept until you press
       <em>Save changes</em>. Zoom with the wheel, a pinch or the + / &minus; buttons;
       drag empty space (or hold Space and drag) to pan; <em>Fit</em> shows the whole plan.
@@ -182,6 +184,17 @@
     </div>
 
     <aside class="fp-side">
+      <section id="fp-carry" class="card" role="group" aria-labelledby="fp-carry-name" hidden>
+        <h2 id="fp-carry-name"></h2>
+        <label for="fp-carry-room">Room</label>
+        <select id="fp-carry-room"></select>
+        <p class="muted">Arrow keys move the device (hold Shift for bigger steps). Page Up and Page Down change room.
+        <span id="fp-carry-pos"></span></p>
+        <div class="inline">
+          <button type="button" id="fp-carry-drop">Drop here</button>
+          <button type="button" id="fp-carry-cancel" class="secondary">Cancel</button>
+        </div>
+      </section>
       <section id="fp-selected" class="card" hidden>
         <h2 id="fp-sel-name"></h2>
         <p><a id="fp-sel-link" href="#">Open device page</a></p>
