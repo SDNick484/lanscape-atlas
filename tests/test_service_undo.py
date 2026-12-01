@@ -357,3 +357,195 @@ def test_undo_conflicts_with_deep_chain_rooted_before_target(svc, make_device):
     # undoing t (notes only) is unaffected by the name chain
     svc.undo("user", t)
     assert _name(svc, d) == "orig"
+
+
+# ------------------------------------------------------------------ retention (issue #56)
+
+
+def _history(svc, db, make_device, clock, days_apart=(100, 100, 100, 10)):
+    """Four name changes on one device, ``days_apart`` before the next; returns the ids.
+
+    The clock ends ``days_apart[-1]`` days after the last write, so the batches are
+    ``sum(days_apart[1:])``, ``sum(days_apart[2:])``... days old."""
+    d = make_device(name="orig")
+    ids = []
+    for i, gap in enumerate(days_apart):
+        ids.append(svc.update_device("user", d, {"name": f"n{i}"}))
+        clock.advance(days=gap)
+    return d, ids
+
+
+def _batch_ids(db):
+    return [r[0] for r in db.execute("select id from batch order by id")]
+
+
+def test_prune_history_zero_keeps_everything(svc, db, make_device, clock):
+    _history(svc, db, make_device, clock)
+    assert svc.prune_history(0) == 0
+    assert len(_batch_ids(db)) == 4
+
+
+def test_prune_history_deletes_old_batches_whole(svc, db, make_device, clock):
+    _, (b1, b2, b3, b4) = _history(svc, db, make_device, clock)
+    # ages: b1 310 d, b2 210 d, b3 110 d, b4 10 d
+    assert svc.prune_history(250) == 1
+    assert _batch_ids(db) == [b2, b3, b4]
+    assert db.execute("select count(*) from change where batch_id = ?", (b1,)).fetchone()[0] == 0
+    assert db.execute("select count(*) from change where batch_id = ?", (b2,)).fetchone()[0] > 0
+
+
+def test_prune_history_is_not_logged_or_published(svc, db, make_device, clock, events):
+    _history(svc, db, make_device, clock)
+    seen = len(events.recorded)
+    svc.prune_history(250)
+    assert len(events.recorded) == seen
+    assert (
+        db.execute("select count(*) from batch where undoes_batch_id is not null").fetchone()[0]
+        == 0
+    )
+
+
+@pytest.mark.parametrize("bad", [-1, 1.5, "30", True])
+def test_prune_history_rejects_bad_days(svc, bad):
+    with pytest.raises(ValueError, match="older_than_days"):
+        svc.prune_history(bad)
+
+
+def test_prune_history_keeps_the_newest_batch_so_ids_are_not_reused(svc, db, make_device, clock):
+    d, ids = _history(svc, db, make_device, clock, days_apart=(100, 100, 100, 100))
+    assert svc.prune_history(1) == 3  # everything is old; the newest stays
+    assert _batch_ids(db) == [ids[-1]]
+    nxt = svc.update_device("user", d, {"name": "later"})
+    assert nxt > ids[-1]
+
+
+def test_prune_history_empty_log(svc):
+    assert svc.prune_history(30) == 0
+
+
+def test_prune_history_cuts_by_id_not_by_each_batch_age(svc, db, make_device, clock):
+    """A clock that stepped back must not leave a hole: only a prefix of ids goes."""
+    d = make_device(name="orig")
+    b1 = svc.update_device("user", d, {"name": "a"})
+    clock.advance(days=300)
+    b2 = svc.update_device("user", d, {"name": "b"})  # inside the window
+    clock.advance(days=-290)  # the clock stepped back: b3 is stamped long before b2
+    b3 = svc.update_device("user", d, {"name": "c"})
+    clock.advance(days=290)
+    b4 = svc.update_device("user", d, {"name": "d"})
+    assert svc.prune_history(200) == 1  # only b1; b3 is older than the cut but after b2
+    assert _batch_ids(db) == [b2, b3, b4]
+    assert b1 < b2 < b3 < b4
+
+
+def test_prune_history_limit_takes_the_oldest_first(svc, db, make_device, clock):
+    _, (b1, b2, b3, b4) = _history(svc, db, make_device, clock, days_apart=(100,) * 4)
+    # ages: b1 400 d, b2 300 d, b3 200 d, b4 100 d
+    assert svc.prune_history(250, limit=1) == 1
+    assert _batch_ids(db) == [b2, b3, b4]
+    assert svc.prune_history(250, limit=5) == 1  # b2 is the only other one past 250 d
+    assert _batch_ids(db) == [b3, b4]
+
+
+def test_prune_history_keeps_what_a_remaining_undo_points_at(svc, db, make_device, clock):
+    """An old batch undone by a recent undo stays (it is the undo's foreign key); the
+    chain behind it stays too. Unrelated old batches go."""
+    d = make_device(name="orig")
+    old_other = svc.update_device("user", d, {"notes": "x"})
+    root = svc.update_device("user", d, {"name": "A"})
+    clock.advance(days=100)
+    u1 = svc.undo("user", root)  # undoes root, 100 d later
+    clock.advance(days=300)
+    u2 = svc.undo("user", u1)  # recent: re-applies root
+    clock.advance(days=1)
+    young = svc.update_device("user", d, {"notes": "y"})
+    # old_other, root and u1 are older than 200 d; u2 and young are inside
+    assert svc.prune_history(200) == 1
+    assert _batch_ids(db) == [root, u1, u2, young]
+    assert old_other not in _batch_ids(db)
+    # the survivors behave: root and u1 are already undone, u2 can still be undone
+    with pytest.raises(ValueError, match="already undone"):
+        svc.undo("user", root)
+    with pytest.raises(ValueError, match="already undone"):
+        svc.undo("user", u1)
+    svc.undo("user", u2)
+    assert _name(svc, d) == "orig"
+
+
+def test_prune_history_unknown_batch_cannot_be_undone_afterwards(svc, db, make_device, clock):
+    _, (b1, *_rest) = _history(svc, db, make_device, clock)
+    svc.prune_history(250)
+    with pytest.raises(LookupError):
+        svc.undo("user", b1)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_prune_history_leaves_every_remaining_undo_unchanged(seed, tmp_path, db, svc, clock):
+    """Prune a random history, then for every batch that is left, compare what undoing it
+    does (succeeds, refuses as already undone, or conflicts with these batches) on a copy
+    of the database taken before the prune and on a copy taken after."""
+    import random
+
+    from lanscape_atlas.store.db import open_db
+
+    rng = random.Random(seed)
+    devices = []
+    with db:
+        for i in range(3):
+            cur = db.execute(
+                "insert into device(first_seen, last_seen, trust, name)"
+                " values ('2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'new', ?)",
+                (f"d{i}",),
+            )
+            devices.append(cur.lastrowid)
+    batches: list[int] = []
+    for _ in range(40):
+        clock.advance(days=rng.randint(1, 20))
+        if batches and rng.random() < 0.4:
+            try:
+                batches.append(svc.undo("user", rng.choice(batches)))
+            except (ValueError, UndoConflict):
+                pass
+        else:
+            fields = rng.choice([["name"], ["notes"], ["name", "notes"]])
+            b = svc.update_device(
+                rng.choice(["user", "claude"]),
+                rng.choice(devices),
+                {f: f"{f}{rng.randint(1, 4)}" for f in fields},
+            )
+            if b:
+                batches.append(b)
+
+    def snapshot(name):
+        dest = open_db(tmp_path / name)
+        db.backup(dest)
+        return dest
+
+    def outcomes(conn):
+        out = {}
+        for (bid,) in conn.execute("select id from batch order by id").fetchall():
+            probe = open_db(tmp_path / f"probe{bid}.db")
+            conn.backup(probe)
+            s = Service(probe, EventBus(), clock)
+            try:
+                out[bid] = ("ok", s.undo("user", bid) > bid)
+            except UndoConflict as exc:
+                out[bid] = ("conflict", exc.conflicting)
+            except ValueError as exc:
+                out[bid] = ("invalid", str(exc))
+            probe.close()
+            (tmp_path / f"probe{bid}.db").unlink()
+        return out
+
+    before = snapshot("before.db")
+    after = snapshot("after.db")
+    assert Service(after, EventBus(), clock).prune_history(200) > 0
+    kept = {r[0] for r in after.execute("select id from batch")}
+    assert kept < {r[0] for r in before.execute("select id from batch")}
+    was = outcomes(before)
+    now = outcomes(after)
+    assert set(now) == kept
+    for bid in kept:
+        assert now[bid] == was[bid], (seed, bid)
+    before.close()
+    after.close()

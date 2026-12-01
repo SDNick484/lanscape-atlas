@@ -208,6 +208,7 @@ def test_settings_repr_hides_ha_token(tmp_path: Path) -> None:
         ("uncurated_device_retention_days = -1\n", "uncurated_device_retention_days"),
         ("closed_lease_retention_days = -1\n", "closed_lease_retention_days"),
         ("service_retention_days = -1\n", "service_retention_days"),
+        ("history_retention_days = -1\n", "history_retention_days"),
         ("[collectors.arp]\ninterval_s = 0\n", "collectors.arp.interval_s"),
         ("[collectors.arp]\ntimeout_s = 0\n", "collectors.arp.timeout_s"),
         ("[collectors.arp]\ntimeout_s = -1.5\n", "collectors.arp.timeout_s"),
@@ -371,3 +372,23 @@ def test_example_config_documents_the_expiry_settings() -> None:
     ):
         assert f"\n{key} = 30\n" in text
         assert getattr(s, key) == 30
+
+
+def test_history_retention_default_zero_and_type(tmp_path: Path) -> None:
+    assert load_settings(tmp_path / "missing.toml", env={}).history_retention_days == 365
+    assert (
+        load_settings(_ha(tmp_path, "history_retention_days = 0\n"), env={}).history_retention_days
+        == 0
+    )
+    assert (
+        load_settings(_ha(tmp_path, "history_retention_days = 90\n"), env={}).history_retention_days
+        == 90
+    )
+    with pytest.raises(ValueError, match="config key 'history_retention_days' must be int"):
+        load_settings(_ha(tmp_path, 'history_retention_days = "365"\n'), env={})
+
+
+def test_example_config_documents_history_retention() -> None:
+    text = (ROOT / "config.example.toml").read_text()
+    assert "\nhistory_retention_days = 365\n" in text
+    assert load_settings(ROOT / "config.example.toml", env={}).history_retention_days == 365

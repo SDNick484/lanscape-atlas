@@ -32,6 +32,7 @@ _TOP_KEYS = frozenset(
         "uncurated_device_retention_days",
         "closed_lease_retention_days",
         "service_retention_days",
+        "history_retention_days",
         "ip_match_window_min",
         "allowed_hosts",
         "presence_grace_min",
@@ -134,6 +135,8 @@ class Settings:
     uncurated_device_retention_days: int = 30
     closed_lease_retention_days: int = 30
     service_retention_days: int = 30
+    # Days of change log (History) kept, pruned nightly; 0 = keep everything.
+    history_retention_days: int = 365
     ip_match_window_min: int = 10
     router: RouterSettings | None = None
     home_assistant: HomeAssistantSettings | None = None
@@ -408,6 +411,7 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] = os.environ)
         uncurated_device_retention_days=_int_in(raw, "uncurated_device_retention_days", 30, 0),
         closed_lease_retention_days=_int_in(raw, "closed_lease_retention_days", 30, 0),
         service_retention_days=_int_in(raw, "service_retention_days", 30, 0),
+        history_retention_days=_int_in(raw, "history_retention_days", 365, 0),
         ip_match_window_min=_int_in(raw, "ip_match_window_min", 10, 1),
         router=router,
         home_assistant=home_assistant,
