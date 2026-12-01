@@ -4,6 +4,7 @@ import asyncio
 import os
 import shutil
 import stat
+import sys
 import threading
 import time
 from datetime import timedelta
@@ -306,6 +307,27 @@ def test_build_collectors_with_router_and_disabled(tmp_path, svc) -> None:
     assert cs[0].timeout_s == 12.5
 
 
+async def test_asusrouter_import_failure_is_its_own_status_error(
+    tmp_path, svc, runner, db, monkeypatch
+) -> None:
+    """An asusrouter release the code cannot import must not stop create_app: the build
+    succeeds and the failed run is that collector's error in collector_status (Status page)."""
+    monkeypatch.setitem(sys.modules, "asusrouter", None)
+    cols = dict(Settings(data_dir=tmp_path).collectors)
+    cols["asusrouter"] = CollectorSettings(True, 120, None, 12.5)
+    s = Settings(
+        data_dir=tmp_path,
+        router=RouterSettings(host="192.0.2.1", username="admin", password=PASSWORD),
+        collectors=cols,
+    )
+    c = next(c for c in build_collectors(s, svc) if c.name == "asusrouter")
+    out = await runner.run_once(c)
+    assert out.ok is False
+    assert out.error is not None and out.error.startswith("CollectorError: asusrouter library")
+    assert status(db, "asusrouter")["last_error"] == out.error
+    assert status(db, "asusrouter")["consecutive_failures"] == 1
+
+
 def test_build_collectors_router_enabled_but_missing(tmp_path, svc) -> None:
     cols = dict(Settings(data_dir=tmp_path).collectors)
     cols["asusrouter"] = CollectorSettings(True, 120, None, 30)
@@ -513,7 +535,7 @@ async def test_scheduler_registers_jobs(settings, runner, svc) -> None:
             assert j.max_instances == 1
             assert j.coalesce is True
     finally:
-        await stop_scheduler(sched, cs)
+        await stop_scheduler(sched, cs, runner)
 
 
 async def test_jobs_are_not_dropped_for_a_short_stall(settings, runner, svc) -> None:
@@ -531,7 +553,7 @@ async def test_jobs_are_not_dropped_for_a_short_stall(settings, runner, svc) -> 
         for jid in ("collector:arp", "presence"):
             assert jobs[jid].misfire_grace_time is None
     finally:
-        await stop_scheduler(sched, cs)
+        await stop_scheduler(sched, cs, runner)
 
 
 async def test_collector_job_function_honors_backoff(settings, runner, svc, db, clock) -> None:
@@ -553,7 +575,7 @@ async def test_collector_job_function_honors_backoff(settings, runner, svc, db, 
         assert c.calls == 1
         assert status(db, "arp")["consecutive_failures"] == 0
     finally:
-        await stop_scheduler(sched, [c])
+        await stop_scheduler(sched, [c], runner)
 
 
 async def test_failing_collector_job_does_not_stop_others(
@@ -571,7 +593,7 @@ async def test_failing_collector_job_does_not_stop_others(
         assert status(db, "ssdp")["consecutive_failures"] == 1
         assert status(db, "mdns")["last_error"].startswith("TimeoutError")
     finally:
-        await stop_scheduler(sched, [bad, hung, good])
+        await stop_scheduler(sched, [bad, hung, good], runner)
 
 
 async def test_start_and_stop_await_long_lived(settings, runner, svc) -> None:
@@ -580,7 +602,7 @@ async def test_start_and_stop_await_long_lived(settings, runner, svc) -> None:
     sched = await start_scheduler(settings, runner, [md, plain], svc)
     assert md.started == 1 and md.stopped == 0
     assert sched.running
-    await stop_scheduler(sched, [md, plain])
+    await stop_scheduler(sched, [md, plain], runner)
     assert md.stopped == 1
     assert not sched.running
 
@@ -636,7 +658,7 @@ async def test_failing_start_recorded_and_retried(settings, runner, svc, db, clo
         await job.func(*job.args)  # started now: start() not called again
         assert md.started == 3 and md.calls == 2
     finally:
-        await stop_scheduler(sched, [md, arp])
+        await stop_scheduler(sched, [md, arp], runner)
     assert md.stopped == 1
 
 
@@ -725,7 +747,7 @@ async def test_prune_and_presence_jobs_call_through(settings, runner, svc, monke
             await j.func(*j.args)
         assert calls == [("prune", 3), ("presence", None)]
     finally:
-        await stop_scheduler(sched, [])
+        await stop_scheduler(sched, [], runner)
 
 
 async def test_prune_job_prunes_ble(tmp_path, runner, svc, monkeypatch) -> None:
@@ -740,7 +762,7 @@ async def test_prune_job_prunes_ble(tmp_path, runner, svc, monkeypatch) -> None:
         await j.func(*j.args)
         assert calls == [("obs", 3), ("ble", 9)]
     finally:
-        await stop_scheduler(sched, [])
+        await stop_scheduler(sched, [], runner)
 
 
 async def test_prune_job_ble_failure_does_not_block_observations(
@@ -784,7 +806,7 @@ async def test_prune_job_swallows_errors(settings, runner, svc, monkeypatch) -> 
         j = sched.get_job("prune")
         await j.func(*j.args)  # must not raise
     finally:
-        await stop_scheduler(sched, [])
+        await stop_scheduler(sched, [], runner)
 
 
 async def test_runner_from_settings_redacts_and_uses_intervals(tmp_path, svc, ing, clock, db):
@@ -956,7 +978,7 @@ async def test_start_scheduler_holds_the_sweep_for_interval_collectors(
         assert runner.ingestor.offline_sweep_waiting == {"arp", "mdns"}
         assert not runner.ingestor.offline_sweep_ready
     finally:
-        await stop_scheduler(sched, cs)
+        await stop_scheduler(sched, cs, runner)
 
 
 async def test_start_scheduler_without_interval_collectors_holds_nothing(
@@ -968,7 +990,7 @@ async def test_start_scheduler_without_interval_collectors_holds_nothing(
     try:
         assert runner.ingestor.offline_sweep_ready
     finally:
-        await stop_scheduler(sched, [])
+        await stop_scheduler(sched, [], runner)
 
 
 # ------------------------------------------------------------------ expiry rules
@@ -1003,7 +1025,7 @@ async def test_prune_job_runs_each_expiry_rule_with_its_setting(
         await j.func(*j.args)
         assert calls == [("devices", 11), ("leases", 12), ("services", 13)]
     finally:
-        await stop_scheduler(sched, [])
+        await stop_scheduler(sched, [], runner)
 
 
 async def test_run_once_reports_success_but_not_failure_to_the_hold(runner) -> None:
@@ -1051,7 +1073,7 @@ async def test_prune_job_expiry_defaults_are_30_days(tmp_path, runner, svc, monk
         await j.func(*j.args)
         assert calls == [("devices", 30), ("leases", 30), ("services", 30)]
     finally:
-        await stop_scheduler(sched, [])
+        await stop_scheduler(sched, [], runner)
 
 
 async def test_prune_job_zero_switches_each_expiry_rule_off(runner, svc, monkeypatch) -> None:

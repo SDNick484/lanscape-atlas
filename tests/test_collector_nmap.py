@@ -16,11 +16,13 @@ from lanscape_atlas.collectors.nmap import (
     NmapLightCollector,
     ScanRefused,
     check_deep_scan,
-    deep_scan,
     parse_nmap_xml,
     run_nmap,
+    scan_ip,
     scan_targets,
 )
+from lanscape_atlas.errors import NotFound
+from lanscape_atlas.observation import Observation
 
 FIX = Path(__file__).parent / "fixtures"
 TS = "2026-01-01T00:00:00Z"  # interface and lease sightings in the DB helpers
@@ -80,6 +82,37 @@ def test_parse_nmap_edge_cases() -> None:
 )
 def test_parse_nmap_rejects_bad_xml(xml: str) -> None:
     assert parse_nmap_xml(xml, T0) == []
+
+
+# Each of these would yield a host at 192.0.2.5 if the parser expanded the entity or read
+# the external file, so an empty result proves the document was refused, not just empty.
+_HOST = '<host><status state="up"/><address addr="{}" addrtype="ipv4"/></host>'
+_HOSTILE_WITH_HOST = [
+    # internal entity expansion
+    '<!DOCTYPE nmaprun [<!ENTITY a "192.0.2.5">]><nmaprun>' + _HOST.format("&a;") + "</nmaprun>",
+    # external entity (XXE)
+    '<!DOCTYPE nmaprun [<!ENTITY a SYSTEM "file:///etc/hostname">]><nmaprun>'
+    + _HOST.format("&a;")
+    + "</nmaprun>",
+    # parameter entity pulling an external DTD
+    '<!DOCTYPE nmaprun [<!ENTITY % d SYSTEM "http://192.0.2.9/x.dtd"> %d;]><nmaprun>'
+    + _HOST.format("192.0.2.5")
+    + "</nmaprun>",
+    # billion laughs: nested internal entities
+    '<!DOCTYPE nmaprun [<!ENTITY a "192.0.2.5"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+    "<nmaprun>" + _HOST.format("&b;") + "</nmaprun>",
+]
+
+
+@pytest.mark.parametrize("xml", _HOSTILE_WITH_HOST)
+def test_parse_nmap_refuses_hostile_entities(xml: str) -> None:
+    assert parse_nmap_xml(xml, T0) == []
+
+
+def test_parse_nmap_plain_host_with_same_shape_is_observed() -> None:
+    """Control for the hostile cases: the same host without a DTD parses."""
+    xml = "<nmaprun>" + _HOST.format("192.0.2.5") + "</nmaprun>"
+    assert [o.ipv4 for o in parse_nmap_xml(xml, T0)] == ["192.0.2.5"]
 
 
 def test_fixtures_carry_real_nmap_header() -> None:
@@ -163,12 +196,17 @@ async def test_light_collector_no_targets_skips_run() -> None:
     assert r.calls == []
 
 
+async def _deep_scan(db: Connection, device_id: int, runner: FakeRunner) -> list[Observation]:
+    """The deep scan as the web layer runs it: refuse-or-pick the IP, then scan that IP."""
+    return await scan_ip(check_deep_scan(db, device_id), runner=runner)
+
+
 async def test_deep_scan_refuses_never(db: Connection, make_device: Callable[..., int]) -> None:
     d = make_device(online=1, scan_policy="never")
     _iface(db, d, "00:00:5e:00:53:20", [("192.0.2.50", TS, 0)])
     r = FakeRunner()
     with pytest.raises(ScanRefused, match="scan_policy=never"):
-        await deep_scan(db, d, runner=r)
+        await _deep_scan(db, d, r)
     assert r.calls == []
 
 
@@ -178,9 +216,9 @@ async def test_deep_scan_refuses_no_ip_and_unknown(
     d = make_device(online=1)
     _iface(db, d, "00:00:5e:00:53:21", [("192.0.2.51", TS, 1)])
     with pytest.raises(ScanRefused, match="no current IPv4"):
-        await deep_scan(db, d, runner=FakeRunner())
-    with pytest.raises(KeyError):
-        await deep_scan(db, 9999, runner=FakeRunner())
+        await _deep_scan(db, d, FakeRunner())
+    with pytest.raises(NotFound):
+        await _deep_scan(db, 9999, FakeRunner())
 
 
 async def test_deep_scan_uses_current_ip(db: Connection, make_device: Callable[..., int]) -> None:
@@ -193,7 +231,7 @@ async def test_deep_scan_uses_current_ip(db: Connection, make_device: Callable[.
         [("192.0.2.61", "2026-01-02", 0), ("192.0.2.62", "2026-01-03", 1)],
     )
     r = FakeRunner((FIX / "nmap_deep.xml").read_text())
-    obs = await deep_scan(db, d, runner=r)
+    obs = await _deep_scan(db, d, r)
     assert r.calls == [(["nmap", "-oX", "-", "-sV", "-p-", "-T3", "-Pn", "192.0.2.61"], 1800)]
     assert [o.ipv4 for o in obs] == ["192.0.2.30"]
     assert obs[0].attrs["services"][0]["product"] == "Example httpd"
@@ -272,7 +310,7 @@ async def test_deep_scan_refuses_ip_shared_with_never(
     _iface(db, never, "00:00:5e:00:53:34", [("192.0.2.73", TS, 0)])
     r = FakeRunner()
     with pytest.raises(ScanRefused, match="shared with a never-scan device"):
-        await deep_scan(db, normal, runner=r)
+        await _deep_scan(db, normal, r)
     assert r.calls == []
 
 
@@ -283,7 +321,7 @@ async def test_deep_scan_refuses_non_ip_lease(
     _iface(db, d, "00:00:5e:00:53:35", [("-oN/tmp/x", TS, 0)])
     r = FakeRunner()
     with pytest.raises(ScanRefused, match="no current IPv4"):
-        await deep_scan(db, d, runner=r)
+        await _deep_scan(db, d, r)
     assert r.calls == []
 
 

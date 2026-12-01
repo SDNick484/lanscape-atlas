@@ -62,6 +62,14 @@ def test_parse_device_description_untrusted() -> None:
     assert parse_device_description("<a>" + "x" * 70_000 + "</a>") == {}
     evil = '<!DOCTYPE r [<!ENTITY x SYSTEM "file:///etc/passwd">]><r><friendlyName>&x;</friendlyName></r>'
     assert parse_device_description(evil) == {}
+    # A DOCTYPE is refused even when harmless: UPnP descriptions never carry one.
+    assert parse_device_description("<!DOCTYPE r><r><friendlyName>Ok</friendlyName></r>") == {}
+    # Entity expansion ("billion laughs") is refused by defusedxml before any text is read.
+    laughs = (
+        '<!DOCTYPE r [<!ENTITY a "lol"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+        "<r><friendlyName>&b;</friendlyName></r>"
+    )
+    assert parse_device_description(laughs) == {}
 
 
 def test_location_allowed() -> None:

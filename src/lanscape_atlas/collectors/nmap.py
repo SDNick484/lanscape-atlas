@@ -1,24 +1,25 @@
 """nmap collectors: nightly light scan and on-demand deep scan.
 
-Collectors never write the DB. ``scan_targets`` and ``deep_scan`` only *read* it (the accepted
+Collectors never write the DB. ``scan_targets`` and ``check_deep_scan`` only *read* it (the accepted
 exception) to honour ``device.scan_policy``: devices marked ``never`` are never scanned.
 
-Security: nmap XML is treated as untrusted. Real ``nmap -oX`` output always starts with a bare
-``<!DOCTYPE nmaprun>``, so exactly that declaration is accepted; any ENTITY declaration, internal
-subset, SYSTEM/PUBLIC identifier, other doctype name or repeated DOCTYPE is rejected before
-parsing.
+Security: nmap XML is treated as untrusted and parsed with ``defusedxml``. Real ``nmap -oX``
+output carries a ``<!DOCTYPE nmaprun>``, so DTDs are allowed; defusedxml refuses any entity
+declaration (entity expansion) and external references, and expat never loads an external DTD.
+A document that fails to parse yields no observations.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import re
 import sqlite3
-import xml.etree.ElementTree as ET
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
+
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as SafeET
 
 from lanscape_atlas.clock import Clock, utcnow
 from lanscape_atlas.collectors.base import CollectorError
@@ -34,34 +35,15 @@ _STDERR_MAX = 300
 Runner = Callable[[list[str], float], Awaitable[str]]
 
 
-_DOCTYPE_RE = re.compile(r"<!doctype\s+nmaprun\s*>")
-
-
-def _safe_doctype(xml: str) -> bool:
-    """True when ``xml`` has no DOCTYPE or only nmap's bare ``<!DOCTYPE nmaprun>``."""
-    lowered = xml.lower()
-    if "<!entity" in lowered:
-        return False
-    count = lowered.count("<!doctype")
-    if count == 0:
-        return True
-    if count > 1:
-        return False
-    start = lowered.index("<!doctype")
-    return _DOCTYPE_RE.match(lowered, start) is not None
-
-
 class ScanRefused(Exception):
     """A scan was refused by policy or because the device has no reachable address."""
 
 
 def parse_nmap_xml(xml: str, seen_at: datetime) -> list[Observation]:
     """One Observation per ``<host>`` that is up and has a valid IPv4; open ports only."""
-    if not _safe_doctype(xml):
-        return []
     try:
-        root = ET.fromstring(xml)
-    except (ET.ParseError, ValueError):
+        root = SafeET.fromstring(xml)
+    except (DefusedXmlException, SafeET.ParseError, ValueError):
         return []
     out: list[Observation] = []
     for host in root.iter("host"):
@@ -220,14 +202,3 @@ async def scan_ip(
     """Full-port service scan of one already-validated IPv4 (see ``check_deep_scan``)."""
     argv = ["nmap", "-oX", "-", "-sV", "-p-", "-T3", "-Pn", ip]
     return parse_nmap_xml(await runner(argv, DEEP_TIMEOUT_S), clock())
-
-
-async def deep_scan(
-    conn: sqlite3.Connection,
-    device_id: int,
-    *,
-    runner: Runner = run_nmap,
-    clock: Clock = utcnow,
-) -> list[Observation]:
-    """Full-port service scan of one device's current IPv4, unless policy forbids it."""
-    return await scan_ip(check_deep_scan(conn, device_id), runner=runner, clock=clock)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -95,7 +96,8 @@ def install_fake(
             state["disconnected"] = True
             return True
 
-    monkeypatch.setattr(mod, "AsusRouter", FakeRouter)
+    # collect() imports the library at call time, so the patch goes on the library module.
+    monkeypatch.setattr("asusrouter.AsusRouter", FakeRouter)
     monkeypatch.setattr(mod, "_new_session", lambda timeout_s: _mk(state))
     return state
 
@@ -154,13 +156,22 @@ async def test_collect_failure_wrapped_without_password(monkeypatch: pytest.Monk
     assert st["disconnected"] and st["fs"].closed
 
 
+async def test_library_import_failure_is_a_collector_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A release the code cannot import fails this collector's run, not the module import."""
+    monkeypatch.setitem(sys.modules, "asusrouter", None)
+    with pytest.raises(CollectorError, match="asusrouter library unavailable"):
+        await AsusRouterCollector(SETTINGS).collect()
+
+
 async def test_connect_false_is_error(monkeypatch: pytest.MonkeyPatch) -> None:
     st = install_fake(monkeypatch)
 
     async def no(self: Any) -> bool:
         return False
 
-    monkeypatch.setattr(mod.AsusRouter, "async_connect", no)
+    monkeypatch.setattr("asusrouter.AsusRouter.async_connect", no)
     with pytest.raises(CollectorError):
         await AsusRouterCollector(SETTINGS).collect()
     assert st["fs"].closed

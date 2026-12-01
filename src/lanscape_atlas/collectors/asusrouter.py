@@ -21,9 +21,6 @@ from datetime import datetime
 from typing import Any
 
 import aiohttp
-from asusrouter import AsusRouter
-from asusrouter.modules.connection import ConnectionState
-from asusrouter.modules.data import AsusData
 
 from lanscape_atlas.clock import utcnow
 from lanscape_atlas.collectors.base import CollectorError
@@ -111,6 +108,15 @@ class AsusRouterCollector:
         return text.replace(pw, "***") if pw else text
 
     async def collect(self) -> list[Observation]:
+        # The library's modules are not a public API and change between releases, so they
+        # are imported here: an incompatible release fails this collector's run (recorded
+        # on the Status page) rather than the import of the whole application.
+        try:
+            from asusrouter import AsusRouter
+            from asusrouter.modules.connection import ConnectionState
+            from asusrouter.modules.data import AsusData
+        except ImportError as ex:
+            raise CollectorError(f"asusrouter library unavailable: {ex}"[:300]) from None
         s = self._settings
         session = _new_session(self.timeout_s)
         router = AsusRouter(

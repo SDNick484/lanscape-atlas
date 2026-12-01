@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from importlib import resources
+from pathlib import Path
 
 import pytest
 
-from lanscape_atlas.store.db import migrate, open_db
+from lanscape_atlas.store.db import migrate, open_db, write_transaction
 
 MAC = "00:00:5e:00:53:01"
 
@@ -247,3 +249,38 @@ def test_fixtures(db, clock):
     assert clock().isoformat() == "2026-01-01T00:00:00+00:00"
     clock.advance(minutes=2, seconds=30)
     assert clock().isoformat() == "2026-01-01T00:02:30+00:00"
+
+
+def _scratch(tmp_path: Path) -> sqlite3.Connection:
+    conn = open_db(tmp_path / "txn.db")
+    conn.execute("CREATE TABLE t (x INTEGER)")
+    conn.commit()
+    return conn
+
+
+def test_write_transaction_commits_on_success(tmp_path: Path) -> None:
+    conn = _scratch(tmp_path)
+    with write_transaction(conn, threading.Lock()) as c:
+        c.execute("INSERT INTO t VALUES (1)")
+    assert not conn.in_transaction
+    assert conn.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 1
+
+
+def test_write_transaction_rolls_back_and_reraises(tmp_path: Path) -> None:
+    conn = _scratch(tmp_path)
+    with pytest.raises(KeyError, match="boom"), write_transaction(conn, threading.Lock()) as c:
+        c.execute("INSERT INTO t VALUES (1)")
+        raise KeyError("boom")
+    assert not conn.in_transaction
+    assert conn.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 0
+
+
+def test_write_transaction_holds_the_lock_and_refuses_nesting(tmp_path: Path) -> None:
+    conn = _scratch(tmp_path)
+    lock = threading.RLock()
+    with write_transaction(conn, lock):
+        assert lock._is_owned()  # type: ignore[attr-defined]  # RLock held during the body
+        with pytest.raises(RuntimeError, match="open transaction"), write_transaction(conn, lock):
+            pass
+    assert not lock._is_owned()  # type: ignore[attr-defined]
+    assert conn.in_transaction is False

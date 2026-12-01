@@ -149,8 +149,7 @@ def record_to_observation(rec: Mapping[str, Any], seen_at: datetime) -> Observat
 class MdnsCollector:
     name = SOURCE
 
-    def __init__(self, flush_s: float = 60, clock: Clock = utcnow, timeout_s: float = 5) -> None:
-        self.flush_s = flush_s
+    def __init__(self, clock: Clock = utcnow, timeout_s: float = 5) -> None:
         self.timeout_s = timeout_s
         self._clock = clock
         self._buffer: OrderedDict[tuple[str, str], Observation] = OrderedDict()

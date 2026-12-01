@@ -85,10 +85,11 @@ def pick_name(
     *,
     macs: Iterable[str] = (),
 ) -> tuple[str | None, str | None]:
-    """Like :func:`best_name`, also returning the winning source.
+    """Best name as ``(name, source)``: mdns > dhcp > ssdp > rdns, skipping junk.
 
-    The source is one of ``PRIORITY`` or ``"vendor"`` for the fallback; a cleaned
-    candidate equal to any of ``macs`` (in any separator form) is junk.
+    Falls back to ``"<vendor> .<octet>"`` (source ``VENDOR_SOURCE``). The source is one of
+    ``PRIORITY`` or ``VENDOR_SOURCE``; a cleaned candidate equal to any of ``macs`` (in any
+    separator form) is junk. ``(None, None)`` when nothing usable is left.
     """
     mac_list = list(macs)
     for source in PRIORITY:
@@ -102,10 +103,3 @@ def pick_name(
     if vendor and ipv4:
         return f"{vendor} .{ipv4.rsplit('.', 1)[-1]}", VENDOR_SOURCE
     return None, None
-
-
-def best_name(
-    candidates: Mapping[str, str | None], vendor: str | None, ipv4: str | None
-) -> str | None:
-    """Best name: mdns > dhcp > ssdp > rdns, skipping junk; else ``"<vendor> .<octet>"``."""
-    return pick_name(candidates, vendor, ipv4)[0]

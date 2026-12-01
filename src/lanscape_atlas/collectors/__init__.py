@@ -37,7 +37,7 @@ def _arp(settings: Settings, service: Service, cs: CollectorSettings) -> Collect
 def _mdns(settings: Settings, service: Service, cs: CollectorSettings) -> Collector | None:
     from lanscape_atlas.collectors.mdns import MdnsCollector
 
-    return MdnsCollector(flush_s=cs.interval_s or 60, timeout_s=cs.timeout_s)
+    return MdnsCollector(timeout_s=cs.timeout_s)
 
 
 def _ssdp(settings: Settings, service: Service, cs: CollectorSettings) -> Collector | None:

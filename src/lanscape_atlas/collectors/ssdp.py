@@ -4,9 +4,9 @@ Multicasts an ``M-SEARCH ssdp:all`` and collects unicast replies. Replies carry 
 observations are IP-only and the ingestor attaches them to an interface by lease. The optional
 LOCATION document is fetched once per unseen ``(addr, location)`` for friendlyName / model.
 
-Security: device XML is untrusted. Stdlib ``xml.etree`` (expat) never fetches external entities
-or DTDs, but it can still expand internal entities ("billion laughs"), so documents over 64 KiB
-and any document declaring a DOCTYPE/ENTITY are rejected before parsing. LOCATION fetches are
+Security: device XML is untrusted and parsed with ``defusedxml``, which refuses any DOCTYPE
+(UPnP descriptions have none), entity expansion and external references. Documents over 64 KiB
+are rejected before parsing. LOCATION fetches are
 restricted to http(s) URLs whose host equals the replying device's IP, without redirects.
 """
 
@@ -16,11 +16,12 @@ import asyncio
 import contextlib
 import logging
 import socket
-import xml.etree.ElementTree as ET
 from datetime import datetime
 from urllib.parse import urlsplit
 
 import aiohttp
+from defusedxml import DefusedXmlException
+from defusedxml import ElementTree as SafeET
 
 from lanscape_atlas.clock import utcnow
 from lanscape_atlas.collectors.base import CollectorError
@@ -86,12 +87,9 @@ def parse_device_description(xml: str) -> dict[str, str]:
     """Extract friendlyName / modelName / manufacturer from a UPnP device description."""
     if len(xml.encode("utf-8", "replace")) > MAX_XML_BYTES:
         return {}
-    lowered = xml.lower()
-    if "<!doctype" in lowered or "<!entity" in lowered:
-        return {}
     try:
-        root = ET.fromstring(xml)
-    except (ET.ParseError, ValueError):
+        root = SafeET.fromstring(xml, forbid_dtd=True)
+    except (DefusedXmlException, SafeET.ParseError, ValueError):
         return {}
     found: dict[str, str] = {}
     for el in root.iter():
