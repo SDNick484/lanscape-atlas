@@ -9,14 +9,17 @@ inline (422 and 409); anything left over falls through to the app-level handlers
 
 from __future__ import annotations
 
+import csv
+import io
 import ipaddress
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Annotated, Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from lanscape_atlas.collectors.nmap import ScanRefused
@@ -147,13 +150,9 @@ class DeviceListing:
         return (self.page - 1) * DEVICE_PAGE_SIZE + len(self.devices)
 
 
-def _devices(svc: Service, f: DeviceFilters) -> DeviceListing:
-    """One page of filtered, sorted rows plus ``{AP MAC: (device id, name)}`` for the AP column.
-
-    Sorting by id pages in SQL. Any other sort needs the whole filtered set to order it
-    before the page is cut, so that set is loaded and sliced.
-    """
-    filters: dict[str, Any] = {
+def _filter_kwargs(svc: Service, f: DeviceFilters) -> dict[str, Any]:
+    """The ``service.queries`` keyword arguments for the filters (shared by list and export)."""
+    return {
         "online": f.online,
         "type": f.type,
         "trust": f.trust,
@@ -162,6 +161,25 @@ def _devices(svc: Service, f: DeviceFilters) -> DeviceListing:
         "q": f.q,
         "window_min": svc.ip_match_window_min,
     }
+
+
+def _matching(svc: Service, f: DeviceFilters) -> list[q.DeviceSummary]:
+    """Every device the filters match, in the order the list shows them, with no page cut."""
+    filters = _filter_kwargs(svc, f)
+    with svc.lock:
+        if f.sort == "id":
+            return q.list_devices(svc.conn, limit=None, descending=f.desc, **filters)
+        everything = q.list_devices(svc.conn, limit=None, **filters)
+    return sorted(everything, key=SORT_KEYS[f.sort], reverse=f.desc)
+
+
+def _devices(svc: Service, f: DeviceFilters) -> DeviceListing:
+    """One page of filtered, sorted rows plus ``{AP MAC: (device id, name)}`` for the AP column.
+
+    Sorting by id pages in SQL. Any other sort needs the whole filtered set to order it
+    before the page is cut, so that set is loaded and sliced.
+    """
+    filters = _filter_kwargs(svc, f)
     with svc.lock:
         total = q.count_devices(svc.conn, **filters)
         pages = max(1, -(-total // DEVICE_PAGE_SIZE))
@@ -197,6 +215,107 @@ def devices_partial(request: Request, filters: Filters) -> HTMLResponse:
         "_device_rows.html",
         {"devices": listing.devices, "aps": listing.aps, "f": filters},
     )
+
+
+# --------------------------------------------------------------- export
+
+# Columns of the CSV and the keys of each JSON object, in this order.
+EXPORT_FIELDS = (
+    "id",
+    "name",
+    "trust",
+    "online",
+    "type",
+    "icon",
+    "ipv4",
+    "macs",
+    "vendor",
+    "place",
+    "ap_node",
+    "band",
+    "services",
+    "last_seen",
+)
+EXPORT_TYPES = {"csv": "text/csv; charset=utf-8", "json": "application/json"}
+# A spreadsheet runs a cell that starts with one of these as a formula. OWASP's list also
+# includes tab and carriage return, which some spreadsheets treat the same way.
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _export_row(d: q.DeviceSummary) -> dict[str, Any]:
+    return {
+        "id": d.id,
+        "name": d.name,
+        "trust": d.trust,
+        "online": d.online,
+        "type": d.type,
+        "icon": d.icon,
+        "ipv4": d.ipv4,
+        "macs": d.macs,
+        "vendor": d.vendor,
+        "place": d.place,
+        "ap_node": d.ap_node,
+        "band": d.band,
+        "services": d.service_count,
+        "last_seen": d.last_seen,
+    }
+
+
+def _csv_cell(value: Any) -> str:
+    """A cell as text. Device names and vendors come off the LAN, so a formula is defused."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        value = ";".join(value)
+    if isinstance(value, str) and value.startswith(FORMULA_PREFIXES):
+        return "'" + value
+    return str(value)
+
+
+def _export_csv(rows: list[q.DeviceSummary]) -> Iterator[str]:
+    line = io.StringIO()
+    writer = csv.writer(line)
+
+    def emit(cells: list[str]) -> str:
+        line.seek(0)
+        line.truncate(0)
+        writer.writerow(cells)
+        return line.getvalue()
+
+    yield emit(list(EXPORT_FIELDS))
+    for d in rows:
+        yield emit([_csv_cell(v) for v in _export_row(d).values()])
+
+
+def _export_json(rows: list[q.DeviceSummary]) -> Iterator[str]:
+    yield "["
+    for i, d in enumerate(rows):
+        yield ("" if i == 0 else ",") + json.dumps(_export_row(d))
+    yield "]"
+
+
+def _export(request: Request, f: DeviceFilters, fmt: str) -> StreamingResponse:
+    """The filtered Devices list as a download. Not capped at ``DEVICE_PAGE_SIZE``."""
+    rows = _matching(get_service(request), f)
+    body = _export_csv(rows) if fmt == "csv" else _export_json(rows)
+    return StreamingResponse(
+        body,
+        media_type=EXPORT_TYPES[fmt],
+        headers={"Content-Disposition": f'attachment; filename="devices.{fmt}"'},
+    )
+
+
+# These must sit above ``/devices/{device_id}``, which would otherwise match ``export.csv``.
+@router.get("/devices/export.csv")
+def devices_export_csv(request: Request, filters: Filters) -> StreamingResponse:
+    return _export(request, filters, "csv")
+
+
+@router.get("/devices/export.json")
+def devices_export_json(request: Request, filters: Filters) -> StreamingResponse:
+    return _export(request, filters, "json")
 
 
 # -------------------------------------------------------------- device page

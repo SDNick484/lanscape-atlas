@@ -26,6 +26,10 @@ ranges, not a real network.
 - **Inbox** for never-seen devices and unclaimed random-MAC interfaces, with quick
   actions to name, type, claim, mark known/unwanted, or forget a device (see
   [Forgetting a device](#forgetting-a-device)). `GET /api/v1/inbox` lists the same devices.
+- **Export** of the Devices list: the links under the filters download the current filter
+  and sort as CSV or JSON (`/devices/export.csv`, `/devices/export.json`). Every match is
+  included, not just the visible page. Spreadsheet formulas in names are defused with a leading
+  apostrophe in the CSV.
 - **Topology** view: router, mesh nodes, switches, devices. Discovered links are
   dashed, manual links solid; drag to arrange, add placeholders for unmanaged switches.
   See [Topology](#topology) below.
