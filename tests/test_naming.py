@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from lanscape_atlas.ingest.naming import HINT_SOURCE, best_name, is_junk_hostname
+from lanscape_atlas.ingest.naming import HINT_SOURCE, is_junk_hostname, pick_name
 
 MAC = "00:00:5e:00:53:01"
 IP = "192.0.2.10"
@@ -45,32 +45,34 @@ def test_hint_source_map():
 
 def test_priority_mdns_first():
     c = {"mdns": "Living-Room-TV", "dhcp": "android-1", "ssdp": "TV", "rdns": "tv.example"}
-    assert best_name(c, "ICANN IANA", IP) == "Living-Room-TV"
+    assert pick_name(c, "ICANN IANA", IP)[0] == "Living-Room-TV"
 
 
 def test_priority_order_skips_missing_and_junk():
     assert (
-        best_name({"mdns": None, "dhcp": "*", "ssdp": "Bravia", "rdns": "x"}, None, IP) == "Bravia"
+        pick_name({"mdns": None, "dhcp": "*", "ssdp": "Bravia", "rdns": "x"}, None, IP)[0]
+        == "Bravia"
     )
-    assert best_name({"dhcp": "nas", "rdns": "nas.example"}, None, IP) == "nas"
-    assert best_name({"rdns": "host.example"}, None, None) == "host.example"
+    assert pick_name({"dhcp": "nas", "rdns": "nas.example"}, None, IP)[0] == "nas"
+    assert pick_name({"rdns": "host.example"}, None, None)[0] == "host.example"
 
 
 def test_mdns_suffix_stripped():
     assert (
-        best_name({"mdns": "Living-Room-TV._googlecast._tcp.local"}, None, IP) == "Living-Room-TV"
+        pick_name({"mdns": "Living-Room-TV._googlecast._tcp.local"}, None, IP)[0]
+        == "Living-Room-TV"
     )
-    assert best_name({"mdns": "office-printer.local"}, None, IP) == "office-printer"
+    assert pick_name({"mdns": "office-printer.local"}, None, IP)[0] == "office-printer"
 
 
 def test_fallback_vendor_last_octet():
-    assert best_name({}, "ICANN IANA", IP) == "ICANN IANA .10"
-    assert best_name({"dhcp": "unknown"}, "ICANN IANA", IP) == "ICANN IANA .10"
+    assert pick_name({}, "ICANN IANA", IP)[0] == "ICANN IANA .10"
+    assert pick_name({"dhcp": "unknown"}, "ICANN IANA", IP)[0] == "ICANN IANA .10"
 
 
 def test_no_fallback_without_vendor_or_ip():
-    assert best_name({}, None, IP) is None
-    assert best_name({}, "ICANN IANA", None) is None
+    assert pick_name({}, None, IP)[0] is None
+    assert pick_name({}, "ICANN IANA", None)[0] is None
 
 
 @pytest.mark.parametrize(

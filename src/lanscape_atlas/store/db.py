@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 from lanscape_atlas.observation import payload_digest
 
@@ -34,6 +37,29 @@ def open_db(path: Path | str) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+@contextmanager
+def write_transaction(
+    conn: sqlite3.Connection, lock: AbstractContextManager[Any]
+) -> Iterator[sqlite3.Connection]:
+    """Hold ``lock`` and run the body in one ``BEGIN IMMEDIATE`` transaction.
+
+    ``lock`` is the lock that guards ``conn`` (``Service.lock``). The body commits when it
+    finishes; any exception rolls the transaction back and is re-raised. Raises
+    RuntimeError, before taking any write lock, when ``conn`` already has a transaction open.
+    Events and other side effects belong after the ``with`` block, once the commit has happened.
+    """
+    with lock:
+        if conn.in_transaction:
+            raise RuntimeError("write_transaction called inside an open transaction")
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
 
 
 def _load_migration(n: int) -> str:

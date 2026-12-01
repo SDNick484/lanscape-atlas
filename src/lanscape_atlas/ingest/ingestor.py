@@ -33,6 +33,7 @@ from lanscape_atlas.netutil import is_random_mac, normalize_mac, valid_ipv4
 from lanscape_atlas.observation import Observation, payload_digest
 from lanscape_atlas.oui import OuiDB
 from lanscape_atlas.service import Service
+from lanscape_atlas.store.db import write_transaction
 
 log = logging.getLogger(__name__)
 
@@ -138,35 +139,27 @@ class Ingestor:
 
     def ingest(self, observations: list[Observation]) -> IngestResult:
         run = _Run()
-        with self.service.lock:
-            if self.conn.in_transaction:
-                raise RuntimeError("Ingestor.ingest called inside an open transaction")
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
-                # 1. Retry stored unattached observations still inside the window.
-                for obs_id, obs in self._stored_unattached():
-                    self._process(run, obs_id, obs)
-                # 2. Persist and process new observations, oldest first (stable
-                #    sort) so the latest sighting of an IPv4 owns its lease.
-                for obs in sorted(observations, key=_seen_key):
-                    self._ingest_new(run, obs)
-                # 3. Earlier IP-only observations may match leases opened in step 2.
-                for obs_id, obs in list(run.unattached.items()):
-                    self._process(run, obs_id, obs)
-                # 4. Name fill once per touched device, after every fact is in
-                #    (Ruling 19), so the name cannot flip inside one call.
-                for device_id in sorted(run.touched):
-                    self._fill_name(run, device_id)
-                # 5. Presence, inside this transaction and lock.
-                run.events.extend(self._update_presence(None))
-                for collector, batch_id in run.batches.items():
-                    if batch_id not in run.written:
-                        self.conn.execute("DELETE FROM batch WHERE id = ?", (batch_id,))
-                        log.debug("removed empty collector batch for %s", collector)
-                self.conn.commit()
-            except BaseException:
-                self.conn.rollback()
-                raise
+        with write_transaction(self.conn, self.service.lock):
+            # 1. Retry stored unattached observations still inside the window.
+            for obs_id, obs in self._stored_unattached():
+                self._process(run, obs_id, obs)
+            # 2. Persist and process new observations, oldest first (stable
+            #    sort) so the latest sighting of an IPv4 owns its lease.
+            for obs in sorted(observations, key=_seen_key):
+                self._ingest_new(run, obs)
+            # 3. Earlier IP-only observations may match leases opened in step 2.
+            for obs_id, obs in list(run.unattached.items()):
+                self._process(run, obs_id, obs)
+            # 4. Name fill once per touched device, after every fact is in
+            #    (Ruling 19), so the name cannot flip inside one call.
+            for device_id in sorted(run.touched):
+                self._fill_name(run, device_id)
+            # 5. Presence, inside this transaction and lock.
+            run.events.extend(self._update_presence(None))
+            for collector, batch_id in run.batches.items():
+                if batch_id not in run.written:
+                    self.conn.execute("DELETE FROM batch WHERE id = ?", (batch_id,))
+                    log.debug("removed empty collector batch for %s", collector)
         for event in run.events:
             self.events.publish(event)
         return IngestResult(
@@ -181,16 +174,8 @@ class Ingestor:
 
         ``ingest`` runs the same computation inside its own transaction.
         """
-        with self.service.lock:
-            if self.conn.in_transaction:
-                raise RuntimeError("Ingestor.refresh_presence called inside an open transaction")
-            self.conn.execute("BEGIN IMMEDIATE")
-            try:
-                events = self._update_presence(now)
-                self.conn.commit()
-            except BaseException:
-                self.conn.rollback()
-                raise
+        with write_transaction(self.conn, self.service.lock):
+            events = self._update_presence(now)
         for event in events:
             self.events.publish(event)
 

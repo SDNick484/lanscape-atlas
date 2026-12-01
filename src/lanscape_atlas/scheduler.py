@@ -19,8 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -36,6 +35,7 @@ from lanscape_atlas.collectors.base import Collector
 from lanscape_atlas.config import Settings, default_collectors
 from lanscape_atlas.ingest import Ingestor, IngestResult
 from lanscape_atlas.service import Service
+from lanscape_atlas.store.db import write_transaction
 
 if TYPE_CHECKING:
     from lanscape_atlas.bluetooth.runtime import BluetoothRuntime
@@ -169,21 +169,8 @@ class CollectorRunner:
             msg = f"{type(e).__name__}: {e}"
         return self.redact(msg)
 
-    @contextmanager
-    def _txn(self) -> Iterator[Any]:
-        """Hold ``Service.lock`` and one ``BEGIN IMMEDIATE`` transaction."""
-        conn = self.service.conn
-        with self.service.lock:
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                yield conn
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-
     def _record_ok(self, name: str) -> None:
-        with self._txn() as conn:
+        with write_transaction(self.service.conn, self.service.lock) as conn:
             conn.execute(
                 "INSERT INTO collector_status(name, last_ok, consecutive_failures, next_run_at)"
                 " VALUES (?, ?, 0, NULL)"
@@ -197,7 +184,7 @@ class CollectorRunner:
 
     def _record_failure_named(self, name: str, error: str) -> None:
         now = self.clock()
-        with self._txn() as conn:
+        with write_transaction(self.service.conn, self.service.lock) as conn:
             row = conn.execute(
                 "SELECT consecutive_failures FROM collector_status WHERE name = ?", (name,)
             ).fetchone()
@@ -468,7 +455,7 @@ async def start_scheduler(
 async def stop_scheduler(
     scheduler: AsyncIOScheduler,
     collectors: list[Collector],
-    runner: CollectorRunner | None = None,
+    runner: CollectorRunner,
     bluetooth: BluetoothRuntime | None = None,
 ) -> None:
     """Shut the scheduler down, then await ``stop()`` on long-lived collectors.
@@ -477,22 +464,13 @@ async def stop_scheduler(
     (:func:`run_blocking`); this waits for those before stopping anything else. The
     Bluetooth runtime (if any) is stopped last: it flushes its open minutes.
 
-    Pass the runner so stop errors are logged redacted and started-ness is reset;
-    without it only the exception type is logged.
+    Stop errors are logged redacted and started-ness is reset by the runner.
     """
     if scheduler.running:
         scheduler.shutdown(wait=False)
         await asyncio.sleep(0)  # AsyncIOScheduler defers _shutdown to the loop
     await wait_blocking()
     for c in collectors:
-        if runner is not None:
-            await runner.stop(c)
-            continue
-        stop = getattr(c, "stop", None)
-        if stop is not None:
-            try:
-                await stop()
-            except Exception as e:  # noqa: BLE001
-                log.warning("collector %s failed to stop: %s", c.name, type(e).__name__)
+        await runner.stop(c)
     if bluetooth is not None:
         await bluetooth.stop()
