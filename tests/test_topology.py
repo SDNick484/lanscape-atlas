@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from conftest import FixedClock
 from lanscape_atlas.clock import iso
 from lanscape_atlas.config import Settings
+from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.service import Service
 from lanscape_atlas.web.app import create_app
@@ -393,17 +394,18 @@ def test_layout_writer_shared_behaviour(client: TestClient, service: Service, ro
     assert n == 0
 
 
-def test_save_layout_is_one_function(service: Service) -> None:
-    """The shared writer rejects non-finite values itself, not only via the request models."""
-    from lanscape_atlas.web import api, pages, topology
-
-    assert api.save_layout is topology.save_layout
-    assert pages.save_layout is topology.save_layout
+def test_service_saves_layout_and_refuses_bad_input(service: Service) -> None:
+    """The Service writer rejects non-finite values and unknown devices, writing nothing."""
     with service.lock:
         dev = int(service.conn.execute("SELECT min(id) FROM device").fetchone()[0])
-    with pytest.raises(ValueError):
-        topology.save_layout(service, {dev: (float("nan"), 1.0)})
-    assert topology.save_layout(service, {dev: (7.0, 8.0)}) == 1
+    with pytest.raises(Invalid, match="finite"):
+        service.save_topology_layout({dev: (float("nan"), 1.0)})
+    with pytest.raises(NotFound):
+        service.save_topology_layout({dev: (1.0, 2.0), 10**9: (3.0, 4.0)})
+    with service.lock:
+        assert service.conn.execute("SELECT count(*) FROM topology_layout").fetchone()[0] == 0
+    assert service.save_topology_layout({dev: (7.0, 8.0)}) == 1
+    assert not service.conn.in_transaction
 
 
 # ------------------------------------------------- dashed-edge hiding (spec 3.3)

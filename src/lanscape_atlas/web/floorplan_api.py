@@ -10,16 +10,15 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Path, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
 from lanscape_atlas.errors import Invalid
 from lanscape_atlas.service import Placement, Service
 from lanscape_atlas.service import queries as q
 from lanscape_atlas.service.core import SHORT_TEXT_MAX
-from lanscape_atlas.web.topology import MAX_ID, BatchResult, ResponseModel
-
-ACTOR = "user"
+from lanscape_atlas.web.common import ACTOR, PathId, get_service
+from lanscape_atlas.web.topology import BatchResult, ResponseModel
 
 router = APIRouter(prefix="/api/v1/floorplan")
 
@@ -32,11 +31,6 @@ STALE_SHAPES_MESSAGE = (
 Number = StrictInt | StrictFloat
 # JSON numbers, kept as sent: 0 stays 0 and 0.5 stays 0.5 (a bare ``float`` would write 0.0).
 JsonNumber = int | float
-
-
-def _service(request: Request) -> Service:
-    svc: Service = request.app.state.service
-    return svc
 
 
 class RoomBody(BaseModel):
@@ -155,7 +149,7 @@ class FloorPlanView(ResponseModel):
 # ``heard`` is left out of the JSON when it was never set, as the handler always did.
 @router.get("", response_model_exclude_unset=True)
 def get_floorplan(request: Request) -> FloorPlanView:
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         view = q.floor_plan_view(svc.conn, now=svc.clock())
     # The stored file name is server-side detail (the image is served by the page only),
@@ -167,18 +161,16 @@ def get_floorplan(request: Request) -> FloorPlanView:
 
 @router.put("/rooms")
 def put_room(request: Request, body: RoomBody) -> BatchResult:
-    return BatchResult(batch_id=_service(request).save_room(ACTOR, body.name, body.polygon))
+    return BatchResult(batch_id=get_service(request).save_room(ACTOR, body.name, body.polygon))
 
 
 @router.put("/rooms/{place_id}/name")
-def rename_room(
-    request: Request, place_id: Annotated[int, Path(ge=1, le=MAX_ID)], body: RoomNameBody
-) -> BatchResult:
+def rename_room(request: Request, place_id: PathId, body: RoomNameBody) -> BatchResult:
     """Rename a room, keeping its id and devices; 404 unknown room, 422 blank or taken name.
 
     ``batch_id`` is 0 when the name is unchanged.
     """
-    return BatchResult(batch_id=_service(request).rename_room(ACTOR, place_id, body.name))
+    return BatchResult(batch_id=get_service(request).rename_room(ACTOR, place_id, body.name))
 
 
 def apply_placements(svc: Service, actor: str, body: PlacementsBody) -> int:
@@ -202,4 +194,4 @@ def apply_placements(svc: Service, actor: str, body: PlacementsBody) -> int:
 
 @router.post("/placements")
 def post_placements(request: Request, body: PlacementsBody) -> BatchResult:
-    return BatchResult(batch_id=apply_placements(_service(request), ACTOR, body))
+    return BatchResult(batch_id=apply_placements(get_service(request), ACTOR, body))

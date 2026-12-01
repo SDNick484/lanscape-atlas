@@ -53,7 +53,6 @@ from typing import Annotated, Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request
-from fastapi import Path as PathParam
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -69,6 +68,17 @@ from lanscape_atlas.floorplan.image import (
 from lanscape_atlas.service import NewShape, Service, ShapeEdit
 from lanscape_atlas.service import queries as q
 from lanscape_atlas.service.floorplan import SHAPE_LABEL_MAX, SHAPES_MAX
+from lanscape_atlas.web.common import (
+    ACTOR,
+    CsrfHeader,
+    Form,
+    PathId,
+    csrf_form,
+    exc_message,
+    get_service,
+    redirect,
+    render,
+)
 from lanscape_atlas.web.floorplan_api import (
     STALE_MESSAGE,
     STALE_SHAPES_MESSAGE,
@@ -77,20 +87,9 @@ from lanscape_atlas.web.floorplan_api import (
     RoomBody,
     apply_placements,
 )
-from lanscape_atlas.web.pages import (
-    ACTOR,
-    MAX_ID,
-    CsrfHeader,
-    Form,
-    _redirect,
-    csrf_form,
-    render,
-)
 from lanscape_atlas.web.search import SearchQuery, search_all
 
 router = APIRouter(include_in_schema=False)
-
-PathId = Annotated[int, PathParam(ge=1, le=MAX_ID)]
 
 # Multipart framing around the file; anything beyond this is refused unparsed.
 UPLOAD_LIMIT = MAX_BYTES + 64 * 1024
@@ -115,18 +114,9 @@ UNIT_MM = {"imperial": 304.8, "metric": 1000.0}
 UNNAMED = "(unnamed)"
 
 
-def _service(request: Request) -> Service:
-    svc: Service = request.app.state.service
-    return svc
-
-
 def _data_dir(request: Request) -> Path:
     data_dir: Path = request.app.state.settings.data_dir
     return data_dir
-
-
-def _message(exc: BaseException) -> str:
-    return str(exc.args[0]) if exc.args else type(exc).__name__
 
 
 # ---------------------------------------------------------------- page model
@@ -270,7 +260,7 @@ def _flash(request: Request) -> tuple[str, str] | None:
 def _page(
     request: Request, flash: tuple[str, str] | None = None, status_code: int = 200
 ) -> HTMLResponse:
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         view = q.floor_plan_view(svc.conn, now=svc.clock())
     root = request.scope.get("root_path", "")
@@ -302,14 +292,14 @@ def floorplan_page(request: Request) -> HTMLResponse:
 @router.get("/floorplan/search")
 def floorplan_search(request: Request, q: SearchQuery = "") -> list[dict[str, Any]]:
     """Ranked devices (``web.search``) then matching rooms, for the page's search box."""
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         return search_all(svc.conn, q, window_min=svc.ip_match_window_min)
 
 
 @router.get("/floorplan/plan.{ext}", response_model=None)
 def plan_image(request: Request, ext: str) -> Response:
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         row = svc.conn.execute("SELECT file_name FROM floor_plan WHERE id = 1").fetchone()
     name = str(row[0]) if row is not None else ""
@@ -368,7 +358,7 @@ async def upload_plan(request: Request) -> Response:
     try:
         await _read_bounded(request)
     except Invalid as e:
-        return await run_in_threadpool(_page, request, ("error", _message(e)), 422)
+        return await run_in_threadpool(_page, request, ("error", exc_message(e)), 422)
     form = await csrf_form(request)
     upload = form.get("file")
     try:
@@ -376,10 +366,10 @@ async def upload_plan(request: Request) -> Response:
             raise Invalid("choose an image file to upload")
         data = await upload.read()
         ext = _upload_ext(upload.filename)
-        await run_in_threadpool(_save_plan, _service(request), _data_dir(request), data, ext)
+        await run_in_threadpool(_save_plan, get_service(request), _data_dir(request), data, ext)
     except Invalid as e:
-        return await run_in_threadpool(_page, request, ("error", _message(e)), 422)
-    return _redirect(request, "/floorplan?saved=plan")
+        return await run_in_threadpool(_page, request, ("error", exc_message(e)), 422)
+    return redirect(request, "/floorplan?saved=plan")
 
 
 def _text(form: Any, key: str) -> str:
@@ -389,7 +379,7 @@ def _text(form: Any, key: str) -> str:
 
 @router.post("/floorplan/rooms", response_model=None)
 def save_room(request: Request, form: Form) -> Response:
-    svc = _service(request)
+    svc = get_service(request)
     try:
         try:
             polygon = json.loads(_text(form, "polygon"))
@@ -401,23 +391,23 @@ def save_room(request: Request, form: Form) -> Response:
             raise Invalid("room name (up to 200 characters) and polygon are required") from None
         batch_id = svc.save_room(ACTOR, body.name, body.polygon)
     except Invalid as e:
-        return _page(request, ("error", _message(e)), 422)
+        return _page(request, ("error", exc_message(e)), 422)
     with svc.lock:
         cleared = svc.conn.execute(
             "SELECT count(*) FROM change WHERE batch_id = ? AND entity = 'device'"
             " AND field = 'pos_x'",
             (batch_id,),
         ).fetchone()[0]
-    return _redirect(request, f"/floorplan?saved=room&cleared={int(cleared)}")
+    return redirect(request, f"/floorplan?saved=room&cleared={int(cleared)}")
 
 
 @router.post("/floorplan/rooms/{place_id}/name", response_model=None)
 def rename_room(request: Request, place_id: PathId, form: Form) -> Response:
     try:
-        _service(request).rename_room(ACTOR, place_id, _text(form, "new_name").strip())
+        get_service(request).rename_room(ACTOR, place_id, _text(form, "new_name").strip())
     except Invalid as e:
-        return _page(request, ("error", _message(e)), 422)
-    return _redirect(request, "/floorplan?saved=rename")
+        return _page(request, ("error", exc_message(e)), 422)
+    return redirect(request, "/floorplan?saved=rename")
 
 
 def _blank_side(form: Any, key: str, label: str, per_unit: float) -> float:
@@ -439,19 +429,19 @@ def create_blank(request: Request, form: Form) -> Response:
             raise Invalid("choose feet or metres")
         width = _blank_side(form, "width", "width", UNIT_MM[units])
         depth = _blank_side(form, "depth", "depth", UNIT_MM[units])
-        _service(request).create_blank_plan(ACTOR, width_mm=width, height_mm=depth, units=units)
+        get_service(request).create_blank_plan(ACTOR, width_mm=width, height_mm=depth, units=units)
     except Invalid as e:
-        return _page(request, ("error", _message(e)), 422)
-    return _redirect(request, "/floorplan?saved=blank&layout=1")
+        return _page(request, ("error", exc_message(e)), 422)
+    return redirect(request, "/floorplan?saved=blank&layout=1")
 
 
 @router.post("/floorplan/units", response_model=None)
 def set_units(request: Request, form: Form) -> Response:
     try:
-        _service(request).set_plan_units(ACTOR, _text(form, "units"))
+        get_service(request).set_plan_units(ACTOR, _text(form, "units"))
     except Invalid as e:
-        return _page(request, ("error", _message(e)), 422)
-    return _redirect(request, "/floorplan?saved=units")
+        return _page(request, ("error", exc_message(e)), 422)
+    return redirect(request, "/floorplan?saved=units")
 
 
 class ScaleBody(BaseModel):
@@ -462,12 +452,12 @@ class ScaleBody(BaseModel):
 
 @router.post("/floorplan/scale", dependencies=[CsrfHeader])
 def set_scale(request: Request, body: ScaleBody) -> dict[str, int]:
-    return {"batch_id": _service(request).set_plan_scale(ACTOR, width_mm=body.width_mm)}
+    return {"batch_id": get_service(request).set_plan_scale(ACTOR, width_mm=body.width_mm)}
 
 
 @router.post("/floorplan/placements", dependencies=[CsrfHeader])
 def save_placements(request: Request, body: PlacementsBody) -> dict[str, int]:
-    return {"batch_id": apply_placements(_service(request), ACTOR, body)}
+    return {"batch_id": apply_placements(get_service(request), ACTOR, body)}
 
 
 # A request bound only: the Service strips the label and enforces SHAPE_LABEL_MAX.
@@ -507,7 +497,7 @@ class ShapesBody(BaseModel):
 
 @router.post("/floorplan/shapes", dependencies=[CsrfHeader])
 def save_shapes(request: Request, body: ShapesBody) -> dict[str, int]:
-    batch_id = _service(request).save_shapes(
+    batch_id = get_service(request).save_shapes(
         ACTOR,
         creates=[NewShape(c.kind, c.geometry, c.label) for c in body.creates],
         updates=[ShapeEdit(u.id, u.geometry, u.label) for u in body.updates],

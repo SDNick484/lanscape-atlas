@@ -728,9 +728,9 @@ def _add_placeholders(service: Service, n: int) -> None:
 def test_devices_page_pages_through_every_row(
     client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from lanscape_atlas.web import pages
+    from lanscape_atlas.web import devices
 
-    monkeypatch.setattr(pages, "DEVICE_PAGE_SIZE", 10)
+    monkeypatch.setattr(devices, "DEVICE_PAGE_SIZE", 10)
     with service.lock:
         total = q.count_devices(service.conn)
     assert total > 25
@@ -762,9 +762,9 @@ def test_devices_page_pages_through_every_row(
 def test_devices_paging_keeps_filter_and_sort(
     client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from lanscape_atlas.web import pages
+    from lanscape_atlas.web import devices
 
-    monkeypatch.setattr(pages, "DEVICE_PAGE_SIZE", 10)
+    monkeypatch.setattr(devices, "DEVICE_PAGE_SIZE", 10)
     _add_placeholders(service, 25)
     with service.lock:
         extras = q.count_devices(service.conn, q="Extra")
@@ -796,16 +796,16 @@ def test_devices_page_small_list_has_no_pager(client: TestClient) -> None:
 
 
 def test_devices_page_real_page_size_shows_true_total(client: TestClient, service: Service) -> None:
-    from lanscape_atlas.web import pages
+    from lanscape_atlas.web import devices
 
     with service.lock:
         have = q.count_devices(service.conn)
-    _add_placeholders(service, pages.DEVICE_PAGE_SIZE + 5 - have)
+    _add_placeholders(service, devices.DEVICE_PAGE_SIZE + 5 - have)
     html = client.get("/").text
-    n = pages.DEVICE_PAGE_SIZE + 5
+    n = devices.DEVICE_PAGE_SIZE + 5
     assert f'count">{n}<' in html
-    assert len(_row_ids(html)) == pages.DEVICE_PAGE_SIZE
-    assert f"Showing 1 to {pages.DEVICE_PAGE_SIZE} of {n} devices" in html
+    assert len(_row_ids(html)) == devices.DEVICE_PAGE_SIZE
+    assert f"Showing 1 to {devices.DEVICE_PAGE_SIZE} of {n} devices" in html
     assert len(_row_ids(client.get("/", params={"page": 2}).text)) == 5
 
 
@@ -829,9 +829,9 @@ def _history_batches(html: str) -> list[int]:
 def test_history_pages_by_batch_and_never_splits_one(
     client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from lanscape_atlas.web import pages
+    from lanscape_atlas.web import history
 
-    monkeypatch.setattr(pages, "HISTORY_PAGE_SIZE", 3)
+    monkeypatch.setattr(history, "HISTORY_PAGE_SIZE", 3)
     dev = _device(service, "pve-host")
     batches = [service.update_device("user", dev.id, {"name": f"N{i}"}) for i in range(6)]
     wide = service.update_device("claude", dev.id, {"notes": "n", "owner": "o", "type": "t"})
@@ -865,9 +865,9 @@ def test_history_pages_by_batch_and_never_splits_one(
 def test_history_paging_keeps_actor_and_undo_stays_on_the_page(
     client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from lanscape_atlas.web import pages
+    from lanscape_atlas.web import history
 
-    monkeypatch.setattr(pages, "HISTORY_PAGE_SIZE", 2)
+    monkeypatch.setattr(history, "HISTORY_PAGE_SIZE", 2)
     batches = _edit_distinct_devices(service, 5)
     service.update_device("claude", _first_devices(service, 1)[0], {"notes": "x"})
     html = client.get("/history", params={"actor": "user"}).text
@@ -889,9 +889,9 @@ def test_history_paging_keeps_actor_and_undo_stays_on_the_page(
 def test_history_page_only_loads_undo_links_for_shown_batches(
     client: TestClient, service: Service, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from lanscape_atlas.web import pages
+    from lanscape_atlas.web import history
 
-    monkeypatch.setattr(pages, "HISTORY_PAGE_SIZE", 2)
+    monkeypatch.setattr(history, "HISTORY_PAGE_SIZE", 2)
     b = _edit_distinct_devices(service, 4)
     undo = service.undo("user", b[0])
     asked: list[Any] = []
@@ -944,6 +944,17 @@ def test_app_icons_are_generated_and_only_sizes_we_serve(client: TestClient) -> 
         assert r.status_code == 200 and r.headers["content-type"] == "image/png"
         assert r.headers["cache-control"] == "public, max-age=86400"
     assert client.get("/static/icon-64.png").status_code == 404
+
+
+def test_icon_route_is_registered_before_the_static_mount(client: TestClient) -> None:
+    """A Mount answers everything under its prefix, so the icon route must come first."""
+    from lanscape_atlas.web import pages
+
+    app = client.app
+    assert isinstance(app, FastAPI)
+    paths = [getattr(route, "path", None) for route in app.routes]
+    assert paths.count(pages.ICON_ROUTE) == 1 and paths.count(pages.STATIC_MOUNT) == 1
+    assert paths.index(pages.ICON_ROUTE) < paths.index(pages.STATIC_MOUNT)
 
 
 def test_theme_script_is_synchronous_and_runs_before_the_stylesheet(client: TestClient) -> None:

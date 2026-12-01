@@ -14,9 +14,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Annotated, Any
+from typing import Any
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
@@ -34,17 +34,18 @@ from lanscape_atlas.web.ble_api import (
     require_candidate,
     where,
 )
-from lanscape_atlas.web.pages import (
+from lanscape_atlas.web.common import (
     ACTOR,
     DEVICE_LIMIT,
     MAX_ID,
     Form,
     PathId,
-    _clean,
-    _message,
-    _redirect,
-    _service,
-    _text,
+    QueryId,
+    clean_text,
+    exc_message,
+    form_text,
+    get_service,
+    redirect,
     render,
 )
 
@@ -118,7 +119,7 @@ def _db_context(svc: Service, search: str | None, with_candidates: bool) -> dict
 async def _context(
     request: Request, search: str | None, *, full: bool, weak: bool = False
 ) -> dict[str, Any]:
-    svc = _service(request)
+    svc = get_service(request)
     runtime = request.app.state.bluetooth
     now = svc.clock()
     # Aggregator: loop only. Copy the candidates before leaving the loop.
@@ -163,17 +164,17 @@ def _find_page(
 async def find_page(
     request: Request,
     q: str | None = None,
-    claimed: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+    claimed: QueryId = None,
     weak: bool = False,
-    hidden: Annotated[int | None, Query(ge=1, le=MAX_ID)] = None,
+    hidden: QueryId = None,
 ) -> Response:
     ctx = await _context(request, q, full=True, weak=weak)
     flash = None
     if claimed is not None:
-        name = await run_in_threadpool(_device_name, _service(request), claimed)
+        name = await run_in_threadpool(_device_name, get_service(request), claimed)
         flash = ("ok", f"Claimed as {name}.")
     elif hidden is not None:
-        label = await run_in_threadpool(_hidden_label, _service(request), hidden)
+        label = await run_in_threadpool(_hidden_label, get_service(request), hidden)
         if label is not None:  # unhidden since: no flash
             flash = ("ok", HIDDEN_FLASH.format(label=label))
     return _find_page(request, ctx, flash)
@@ -200,9 +201,9 @@ def _hidden_label(svc: Service, hidden_id: int) -> str | None:
 
 def _claim_args(form: FormData) -> tuple[int | None, str | None, str | None]:
     """``(device_id, new_name, new_type)`` from the claim form; ``Invalid`` if unusable."""
-    raw = (_text(form, "device_id") or "").strip()
-    name = _clean(_text(form, "new_name"))
-    kind = _clean(_text(form, "new_type"))
+    raw = (form_text(form, "device_id") or "").strip()
+    name = clean_text(form_text(form, "new_name"))
+    kind = clean_text(form_text(form, "new_type"))
     if raw and name:
         raise Invalid("Choose an existing device or give a new name, not both.")
     if raw:
@@ -216,11 +217,11 @@ def _claim_args(form: FormData) -> tuple[int | None, str | None, str | None]:
 
 @router.post("/find/claim", response_model=None)
 async def find_claim(request: Request, form: Form) -> Response:
-    svc = _service(request)
+    svc = get_service(request)
     runtime = request.app.state.bluetooth
     try:
         device_id, new_name, new_type = _claim_args(form)
-        key = (_text(form, "identity") or "").strip()
+        key = (form_text(form, "identity") or "").strip()
         if not key:
             raise Invalid(PICK_MESSAGE)
         try:
@@ -234,36 +235,38 @@ async def find_claim(request: Request, form: Form) -> Response:
         )
     except Invalid as e:
         # Re-render the view the form came from, so a weak candidate stays listed.
-        weak = (_text(form, "weak") or "") == "1"
+        weak = (form_text(form, "weak") or "") == "1"
         ctx = await _context(request, None, full=True, weak=weak)
-        return _find_page(request, ctx, ("error", _message(e)), 422)
-    return _redirect(request, f"/find?claimed={claimed}")
+        return _find_page(request, ctx, ("error", exc_message(e)), 422)
+    return redirect(request, f"/find?claimed={claimed}")
 
 
 @router.post("/find/hide", response_model=None)
 async def find_hide(request: Request, form: Form) -> Response:
     """ "Not mine": hide one candidate (its row's button submits the separate hide form)."""
-    weak = (_text(form, "weak") or "") == "1"
+    weak = (form_text(form, "weak") or "") == "1"
     try:
-        key = (_text(form, "identity") or "").strip()
+        key = (form_text(form, "identity") or "").strip()
         if not key:
             raise Invalid(HIDE_PICK_MESSAGE)
         try:
-            done = await hide_candidate(_service(request), request.app.state.bluetooth, ACTOR, key)
+            done = await hide_candidate(
+                get_service(request), request.app.state.bluetooth, ACTOR, key
+            )
         except NotFound:
             raise Invalid(STALE_HIDE_MESSAGE) from None
     except Invalid as e:
         ctx = await _context(request, None, full=True, weak=weak)
-        return _find_page(request, ctx, ("error", _message(e)), 422)
-    return _redirect(request, ("/find?weak=1&" if weak else "/find?") + f"hidden={done['id']}")
+        return _find_page(request, ctx, ("error", exc_message(e)), 422)
+    return redirect(request, ("/find?weak=1&" if weak else "/find?") + f"hidden={done['id']}")
 
 
 @router.post("/devices/{device_id}/ble/{identity_id}/unclaim", response_model=None)
 def unclaim(request: Request, device_id: PathId, identity_id: PathId, form: Form) -> Response:
-    svc = _service(request)
+    svc = get_service(request)
     with svc.lock:
         owned = {i["id"] for i in bq.identities(svc.conn, device_id)}
     if identity_id not in owned:
         raise NotFound(f"device {device_id} has no Bluetooth identity {identity_id}")
     svc.unclaim_ble(ACTOR, identity_id)
-    return _redirect(request, f"/devices/{device_id}")
+    return redirect(request, f"/devices/{device_id}")

@@ -56,7 +56,7 @@ from lanscape_atlas.presence import presence_timing
 from lanscape_atlas.scheduler import CollectorRunner, start_scheduler, stop_scheduler
 from lanscape_atlas.service import Service, StaleShapes, StaleWrite, UndoConflict
 from lanscape_atlas.store.db import migrate, open_db
-from lanscape_atlas.web import find, floorplan, pages
+from lanscape_atlas.web import common, find, floorplan, pages
 from lanscape_atlas.web.api import router as api_router
 from lanscape_atlas.web.ble_api import router as ble_router
 from lanscape_atlas.web.body_limit import JsonBodyLimitMiddleware
@@ -133,10 +133,6 @@ class BearerAuthMiddleware:
         await self.app(scope, receive, send)
 
 
-def _message(exc: BaseException, default: str) -> str:
-    return message_of(exc, default)
-
-
 JSON_PAGE_PATHS = ("/floorplan/placements", "/floorplan/scale", "/floorplan/shapes")
 
 
@@ -153,7 +149,7 @@ def _is_page(request: Request) -> bool:
 
 def _answer(request: Request, status: int, message: str) -> Response:
     if _is_page(request):
-        return pages.error_page(request, status, message)
+        return common.error_page(request, status, message)
     return JSONResponse({"detail": message}, status_code=status)
 
 
@@ -174,7 +170,7 @@ async def _bare_error(request: Request, exc: Exception) -> Response:
 async def _undo_conflict(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, UndoConflict)
     if _is_page(request):
-        return pages.error_page(request, 409, str(exc))
+        return common.error_page(request, 409, str(exc))
     body: dict[str, Any] = {"detail": "conflict", "conflicting": list(exc.conflicting)}
     if exc.reason:
         body["reason"] = exc.reason
@@ -193,21 +189,21 @@ async def _stale_write(request: Request, exc: Exception) -> Response:
 
 async def _scan_refused(request: Request, exc: Exception) -> Response:
     if _is_page(request):
-        return pages.error_page(request, 409, _message(exc, "scan refused"))
-    return JSONResponse({"detail": _message(exc, "scan refused")}, status_code=409)
+        return common.error_page(request, 409, message_of(exc, "scan refused"))
+    return JSONResponse({"detail": message_of(exc, "scan refused")}, status_code=409)
 
 
 async def _scan_busy(request: Request, exc: Exception) -> Response:
     # Over the process-wide deep scan cap: a retry later can succeed, hence 429.
     if _is_page(request):
-        return pages.error_page(request, 429, _message(exc, "too many scans"))
-    return JSONResponse({"detail": _message(exc, "too many scans")}, status_code=429)
+        return common.error_page(request, 429, message_of(exc, "too many scans"))
+    return JSONResponse({"detail": message_of(exc, "too many scans")}, status_code=429)
 
 
 async def _http_error(request: Request, exc: Exception) -> Response:
     assert isinstance(exc, StarletteHTTPException)
     if _is_page(request):
-        return pages.error_page(request, exc.status_code, str(exc.detail))
+        return common.error_page(request, exc.status_code, str(exc.detail))
     return await http_exception_handler(request, exc)
 
 
@@ -218,7 +214,7 @@ async def _validation_error(request: Request, exc: Exception) -> Response:
             f"{'.'.join(str(p) for p in e.get('loc', ()))}: {e.get('msg', 'invalid')}"
             for e in exc.errors()
         )
-        return pages.error_page(request, 422, bad or "invalid request")
+        return common.error_page(request, 422, bad or "invalid request")
     try:
         return await request_validation_exception_handler(request, exc)
     except ValueError:

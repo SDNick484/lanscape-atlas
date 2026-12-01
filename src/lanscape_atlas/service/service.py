@@ -12,7 +12,7 @@ Transactions: the public user-facing writes (``update_device``, ``set_place``,
 ``place_devices``, ``save_shapes``, ``undo``) each own one ``BEGIN IMMEDIATE``
 transaction, hold ``self.lock`` for its duration, and publish ``change.applied``
 after commit. The Bluetooth collector writes (``record_ble_minutes``,
-``upsert_scanners``) and the prunes
+``upsert_scanners``), the topology layout save (``save_topology_layout``) and the prunes
 (``prune_observations``, ``prune_ble``, ``prune_closed_leases``, ``prune_services``) also own
 one transaction each but are not change-logged and publish nothing. The nightly expiry of
 never-curated devices (``expire_uncurated_devices``) is logged: one ``system`` batch per run.
