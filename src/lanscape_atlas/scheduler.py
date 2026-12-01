@@ -237,6 +237,8 @@ class CollectorRunner:
             raise
         except Exception as e:  # noqa: BLE001 - one collector must never stop the others
             return await self._fail(c, e, "failed")
+        # Ingested: counts toward ending the startup hold on the offline sweep.
+        self.ingestor.note_collector_run(c.name)
         try:
             await run_blocking(self._record_ok, c.name)
         except Exception as ex:  # noqa: BLE001
@@ -394,6 +396,7 @@ async def start_scheduler(
     # Interval jobs also fire once at startup instead of first waiting a whole interval;
     # cron jobs (nmap_light, prune) keep their wall-clock schedule.
     now = datetime.now(tz)
+    first_run: list[str] = []  # interval collectors that fire at startup
     for c in collectors:
         cs = settings.collectors.get(c.name)
         trigger: CronTrigger | IntervalTrigger
@@ -404,6 +407,7 @@ async def start_scheduler(
         elif cs is not None and cs.interval_s:
             trigger = IntervalTrigger(seconds=cs.interval_s, timezone=tz)
             extra = {**interval_job, "next_run_time": now}
+            first_run.append(c.name)
         else:
             log.warning("collector %s has no schedule; not scheduled", c.name)
             continue
@@ -446,6 +450,16 @@ async def start_scheduler(
             id="ble_flush",
             name="ble_flush",
             **interval_job,
+        )
+    # Device rows still carry pre-restart sightings: mark nothing offline until each interval
+    # collector has reported once (or one grace has passed), so a restart after downtime
+    # does not publish offline then online for every device.
+    runner.ingestor.hold_offline_sweep(first_run)
+    if first_run:
+        log.info(
+            "offline sweep held until %s ran once, or %d min",
+            first_run,
+            int(runner.ingestor.grace.total_seconds() // 60),
         )
     sched.start()
     return sched

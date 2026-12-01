@@ -28,7 +28,7 @@ def _iface(conn: sqlite3.Connection, dev: int, address: str = MAC, kind: str = "
 
 def test_migrate_creates_tables(tmp_path):
     conn = open_db(tmp_path / "a.db")
-    assert migrate(conn) == 7
+    assert migrate(conn) == 8
     names = {r[0] for r in conn.execute("select name from sqlite_master where type='table'")}
     assert {
         "device",
@@ -51,7 +51,7 @@ def test_migrate_idempotent(tmp_path):
     conn = open_db(tmp_path / "a.db")
     migrate(conn)
     _device(conn)
-    assert migrate(conn) == 7
+    assert migrate(conn) == 8
     assert conn.execute("select count(*) from device").fetchone()[0] == 1
 
 
@@ -65,7 +65,7 @@ def test_wal_and_fk(tmp_path):
 
 def test_memory_db(tmp_path):
     conn = open_db(":memory:")
-    assert migrate(conn) == 7
+    assert migrate(conn) == 8
 
 
 def test_interface_unique(db):
@@ -164,7 +164,8 @@ def test_link_checks_and_cascade(db):
 def test_observation_set_null_and_default(db):
     iface = _iface(db, _device(db))
     db.execute(
-        "insert into observation(source,seen_at,payload,interface_id) values('arp','t','{}',?)",
+        "insert into observation(source,seen_at,payload,digest,interface_id)"
+        " values('arp','t','{}',x'00',?)",
         (iface,),
     )
     assert db.execute("select attached from observation").fetchone()["attached"] == 0
@@ -242,7 +243,7 @@ def test_future_version_refused(tmp_path):
 
 
 def test_fixtures(db, clock):
-    assert db.execute("pragma user_version").fetchone()[0] == 7
+    assert db.execute("pragma user_version").fetchone()[0] == 8
     assert clock().isoformat() == "2026-01-01T00:00:00+00:00"
     clock.advance(minutes=2, seconds=30)
     assert clock().isoformat() == "2026-01-01T00:02:30+00:00"

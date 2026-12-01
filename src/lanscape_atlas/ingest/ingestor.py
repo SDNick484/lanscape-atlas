@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -28,7 +30,7 @@ from lanscape_atlas.clock import Clock, iso, parse_iso
 from lanscape_atlas.events import EVENT_FIRST_SEEN, EVENT_OFFLINE, EVENT_ONLINE, Event, EventBus
 from lanscape_atlas.ingest.naming import HINT_SOURCE, clean_name, is_junk_hostname, pick_name
 from lanscape_atlas.netutil import is_random_mac, normalize_mac, valid_ipv4
-from lanscape_atlas.observation import Observation
+from lanscape_atlas.observation import Observation, payload_digest
 from lanscape_atlas.oui import OuiDB
 from lanscape_atlas.service import Service
 
@@ -79,8 +81,58 @@ class Ingestor:
         self.oui = oui
         self.clock = clock
         self.ip_match_window = ip_match_window
+        # Effective grace (see lanscape_atlas.presence.presence_timing); read-only for callers.
         self.grace = grace
         self.mobile_grace = mobile_grace
+        # Startup hold on the offline sweep (see hold_offline_sweep). Written from the
+        # event loop (note_collector_run) and read from worker threads, hence the lock.
+        self._sweep_lock = threading.Lock()
+        self._sweep_waiting: set[str] = set()
+        self._sweep_deadline: datetime | None = None
+
+    # -------------------------------------------------------- presence timing
+
+    def grace_for(self, device_type: str | None) -> timedelta:
+        """How long a device of this type may go unseen before it is marked offline."""
+        return self.mobile_grace if device_type in MOBILE_TYPES else self.grace
+
+    def hold_offline_sweep(
+        self, collectors: Iterable[str], *, within: timedelta | None = None
+    ) -> None:
+        """Mark nothing offline until each of ``collectors`` has run once, or ``within`` passes.
+
+        Called at startup, when device rows still carry ``last_seen`` from before the
+        restart: a sweep before the first scans would mark every device offline, and the
+        scans would bring it back seconds later. ``within`` (default one grace) bounds the
+        wait, so a collector that never runs delays the sweep, not blocks it. Devices
+        that are seen still go online; only online-to-offline transitions are held.
+        Replaces any earlier hold; an empty ``collectors`` ends it.
+        """
+        names = set(collectors)
+        with self._sweep_lock:
+            self._sweep_waiting = names
+            self._sweep_deadline = self.clock() + (self.grace if within is None else within)
+
+    def note_collector_run(self, name: str) -> None:
+        """Record that collector ``name`` completed a run (its observations are ingested)."""
+        with self._sweep_lock:
+            self._sweep_waiting.discard(name)
+
+    @property
+    def offline_sweep_waiting(self) -> frozenset[str]:
+        """Collectors the startup hold still waits for (empty when none, or past the bound)."""
+        with self._sweep_lock:
+            if self._sweep_deadline is not None and self.clock() >= self._sweep_deadline:
+                return frozenset()
+            return frozenset(self._sweep_waiting)
+
+    @property
+    def offline_sweep_ready(self) -> bool:
+        """True when devices may be marked offline: no startup hold, or it is over.
+
+        Presence events published while this is False are online transitions only.
+        """
+        return not self.offline_sweep_waiting
 
     # ------------------------------------------------------------------ public
 
@@ -159,9 +211,11 @@ class Ingestor:
             run.dropped += 1
             log.debug("dropped %s observation: %s", obs.source, reason)
             return
+        payload = obs.to_json()
         cur = self.conn.execute(
-            "INSERT OR IGNORE INTO observation(source, seen_at, payload) VALUES (?, ?, ?)",
-            (obs.source, iso(obs.seen_at), obs.to_json()),
+            "INSERT OR IGNORE INTO observation(source, seen_at, payload, digest)"
+            " VALUES (?, ?, ?, ?)",
+            (obs.source, iso(obs.seen_at), payload, payload_digest(payload)),
         )
         if cur.rowcount == 0:
             return  # already stored (this call or an earlier one)
@@ -445,11 +499,13 @@ class Ingestor:
         """Set ``device.online`` from max interface ``last_seen``; return transition events.
 
         Caller holds the lock and owns the transaction. A device with no
-        interfaces (a placeholder) is never online and never emits events.
+        interfaces (a placeholder) is never online and never emits events. While
+        :attr:`offline_sweep_ready` is False no device is marked offline.
         """
         now = now if now is not None else self.clock()
         normal_cutoff = iso(now - self.grace)
         mobile_cutoff = iso(now - self.mobile_grace)
+        sweep = self.offline_sweep_ready
         rows = self.conn.execute(
             "SELECT d.id, d.type, d.online, max(i.last_seen) AS seen"
             " FROM device d LEFT JOIN interface i ON i.device_id = d.id"
@@ -464,7 +520,7 @@ class Ingestor:
                 continue
             cutoff = mobile_cutoff if row["type"] in MOBILE_TYPES else normal_cutoff
             is_online = str(row["seen"]) >= cutoff
-            if is_online == was:
+            if is_online == was or (was and not sweep):
                 continue
             self.conn.execute(
                 "UPDATE device SET online = ? WHERE id = ?", (int(is_online), device_id)
