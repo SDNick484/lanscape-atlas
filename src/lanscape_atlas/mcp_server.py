@@ -28,20 +28,29 @@ from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from lanscape_atlas.collectors.nmap import ScanRefused
-from lanscape_atlas.errors import Invalid, classify, message_of, unexpected
+from lanscape_atlas.errors import Invalid, NotFound, classify, message_of, unexpected
 from lanscape_atlas.service import Service, StaleShapes, StaleWrite, UndoConflict, queries
 from lanscape_atlas.service import ble_queries as bq
 from lanscape_atlas.web.ble_api import (
     age_seconds,
     candidates_payload,
     find_row_dict,
+    hidden_dict,
     hide_candidate,
     require_candidate,
+    scanner_dict,
 )
 from lanscape_atlas.web.floorplan_api import PlacementsBody, apply_placements
+from lanscape_atlas.web.topology import (
+    LinkBody,
+    PlaceholderBody,
+    create_placeholder,
+    topology_graph,
+)
+from lanscape_atlas.web.topology import add_link as draw_link
 
 ACTOR = "claude"
 MAX_LIMIT = 200
@@ -64,6 +73,19 @@ TOOL_NAMES = (
     "ble_candidates",
     "claim_ble",
     "hide_ble",
+    "unclaim_ble",
+    "unhide_ble",
+    "link_scanner",
+    "get_ble_identities",
+    "list_ble_hidden",
+    "list_ble_scanners",
+    "get_topology",
+    "add_link",
+    "remove_link",
+    "add_placeholder",
+    "save_room",
+    "rename_room",
+    "get_collector_status",
 )
 
 INSTRUCTIONS = (
@@ -77,7 +99,14 @@ INSTRUCTIONS = (
     "where_is finds where a Bluetooth tag or device was last heard; ble_candidates lists unclaimed "
     "Bluetooth devices, claim_ble attaches one to a device and hide_ble hides a neighbour's "
     "device that keeps showing up. Devices that rotate their Bluetooth address (most phones "
-    "and watches) are not findable."
+    "and watches) are not findable. unclaim_ble detaches a claimed identity (ids from "
+    "get_ble_identities), unhide_ble lists a hidden one again (ids from list_ble_hidden), and "
+    "link_scanner links a Bluetooth proxy (ids from list_ble_scanners) to the device it runs on. "
+    "get_topology returns the network graph; add_link and remove_link edit the links you drew, "
+    "and add_placeholder adds a device for hardware that cannot be scanned, such as an "
+    "unmanaged switch. save_room draws or redraws a room polygon and rename_room renames one "
+    "(devices keep their room). get_collector_status says whether each collector is healthy. "
+    "Every write returns a batch_id for undo."
 )
 
 Scanner = Callable[[int], Awaitable[None]]
@@ -157,6 +186,16 @@ def _plain_errors[F: Callable[..., Any]](fn: F) -> F:
             return _tool_error(msg)
 
     return run  # type: ignore[return-value]
+
+
+def _validated[M: BaseModel](model: type[M], data: dict[str, Any]) -> M:
+    """``model`` built from ``data`` under the API's limits; ``Invalid`` if refused."""
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        first = exc.errors()[0]
+        where = ".".join(str(part) for part in first["loc"])
+        raise Invalid(f"invalid {where}: {first['msg']}") from None
 
 
 def _cap(limit: int) -> int:
@@ -465,5 +504,192 @@ def build_mcp(
         actor "claude"; returns {"id", "label", "batch_id"}; undo(batch_id) reverts it."""
         runtime = bluetooth() if bluetooth else None
         return await hide_candidate(service, runtime, ACTOR, candidate)
+
+    # ---------------------------------------------- bluetooth: ids and unlinking
+
+    @tool(
+        title="List a device's Bluetooth identities",
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    )
+    def get_ble_identities(device_id: int) -> list[dict[str, Any]]:
+        """The Bluetooth identities claimed by a device, oldest first: id (pass to
+        unclaim_ble), kind, value (the address or beacon key) and created_at. Empty if
+        none. A device that does not exist is an error."""
+        with service.lock:
+            if (
+                service.conn.execute("SELECT 1 FROM device WHERE id = ?", (device_id,)).fetchone()
+                is None
+            ):
+                raise NotFound(f"no device with id {device_id}")
+            return bq.identities(service.conn, device_id)
+
+    @tool(
+        title="List hidden Bluetooth devices",
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    )
+    def list_ble_hidden() -> list[dict[str, Any]]:
+        """Bluetooth devices hidden as "not mine", newest first: id (pass to unhide_ble),
+        label and hidden_at. Only a label is kept for a hidden device, never its address."""
+        with service.lock:
+            return [hidden_dict(h) for h in bq.hidden(service.conn)]
+
+    @tool(
+        title="List Bluetooth scanners",
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    )
+    def list_ble_scanners() -> list[dict[str, Any]]:
+        """Bluetooth proxies Home Assistant has reported: id (pass to link_scanner), source,
+        name, device_id and device_name (the device it is linked to, null if none),
+        place_name (that device's room), last_seen and suggestions (device ids that look
+        like the device the scanner runs on). A scanner with no linked device records
+        sightings without a room."""
+        with service.lock:
+            return [scanner_dict(s) for s in bq.scanners(service.conn)]
+
+    @tool(
+        title="Unclaim a Bluetooth identity",
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=True, open_world_hint=False
+        ),
+    )
+    def unclaim_ble(identity_id: int) -> dict[str, int]:
+        """Detach a claimed Bluetooth identity (id from get_ble_identities) from its device.
+        The device and its past sightings stay; where_is no longer finds it by that
+        identity. Recorded as actor "claude"; returns {"batch_id": n}; undo(batch_id)
+        reattaches it."""
+        return {"batch_id": service.unclaim_ble(ACTOR, identity_id)}
+
+    @tool(
+        title="Unhide a Bluetooth device",
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, open_world_hint=False
+        ),
+    )
+    def unhide_ble(hidden_id: int) -> dict[str, int]:
+        """List a hidden device (id from list_ble_hidden) in ble_candidates again if it is
+        still being heard. Recorded as actor "claude"; returns {"batch_id": n};
+        undo(batch_id) hides it again."""
+        return {"batch_id": service.unhide_ble(ACTOR, hidden_id)}
+
+    @tool(
+        title="Link a Bluetooth scanner to a device",
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, open_world_hint=False
+        ),
+    )
+    def link_scanner(scanner_id: int, device_id: int | None) -> dict[str, int]:
+        """Link a Bluetooth scanner (id from list_ble_scanners) to the device it runs on, so
+        sightings it hears get that device's room; device_id null unlinks it. Recorded as
+        actor "claude"; returns {"batch_id": n} (0 if nothing changed); undo(batch_id)
+        reverts it."""
+        return {"batch_id": service.link_scanner(ACTOR, scanner_id, device_id)}
+
+    # -------------------------------------------------------------- topology
+
+    @tool(
+        title="Get the topology",
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    )
+    def get_topology() -> dict[str, Any]:
+        """The network graph: nodes (every device: id, name, type, icon, online, placeholder,
+        place_id, and x, y: the saved position on the Topology page, null if never moved),
+        edges (id, source and target device ids, kind "wired" or "wifi", manual: true for
+        links drawn by hand, whose integer id remove_link takes; discovered links have ids
+        like "ap-12" and cannot be removed) and places ({id, name} for every room). Wi-Fi
+        edges are derived from the router's client list, one per pair of devices."""
+        with service.lock:
+            return topology_graph(service.conn)
+
+    @tool(
+        title="Add a link",
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, open_world_hint=False
+        ),
+    )
+    def add_link(
+        a_device_id: int, b_device_id: int, kind: str, detail: str | None = None
+    ) -> dict[str, int]:
+        """Draw a link between two different devices. kind is "wired", "wifi" or
+        "mesh_backhaul" (anything else is refused); detail is optional free text such as a
+        port (at most 200 characters). Recorded as actor "claude"; returns
+        {"batch_id", "link_id"}; undo(batch_id) removes it."""
+        body = _validated(
+            LinkBody,
+            {
+                "a_device_id": a_device_id,
+                "b_device_id": b_device_id,
+                "kind": kind,
+                "detail": detail,
+            },
+        )
+        return draw_link(service, ACTOR, body)
+
+    @tool(
+        title="Remove a link",
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=True, open_world_hint=False
+        ),
+    )
+    def remove_link(link_id: int) -> dict[str, int]:
+        """Delete a link by its integer id (an edge in get_topology with manual true).
+        Recorded as actor "claude"; returns {"batch_id": n}; undo(batch_id) restores it."""
+        return {"batch_id": service.remove_link(ACTOR, link_id)}
+
+    @tool(
+        title="Add a placeholder device",
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, open_world_hint=False
+        ),
+    )
+    def add_placeholder(name: str, type: str) -> dict[str, int]:
+        """Add a device that cannot be scanned (an unmanaged switch or hub, say): a known
+        device with no network interfaces, type such as "switch". Connect it with add_link.
+        Recorded as actor "claude"; returns {"device_id", "batch_id"}; undo(batch_id)
+        removes it."""
+        return create_placeholder(
+            service, ACTOR, _validated(PlaceholderBody, {"name": name, "type": type})
+        )
+
+    # ----------------------------------------------------------------- rooms
+
+    @tool(
+        title="Save a room",
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, open_world_hint=False
+        ),
+    )
+    def save_room(name: str, polygon: list[Any]) -> dict[str, int]:
+        """Create the named room, or redraw it if it exists, from a polygon: a list of 3 to
+        1000 [x, y] points, normalized 0..1 across the plan (x left to right, y top to
+        bottom), not self-intersecting. Redrawing clears the point of any device in the room
+        that now falls outside it. Recorded as actor "claude"; returns {"batch_id": n} (0 if
+        nothing changed); undo(batch_id) restores the old room and those points."""
+        return {"batch_id": service.save_room(ACTOR, name, polygon)}
+
+    @tool(
+        title="Rename a room",
+        annotations=ToolAnnotations(
+            read_only_hint=False, destructive_hint=False, open_world_hint=False
+        ),
+    )
+    def rename_room(place_id: int, new_name: str) -> dict[str, int]:
+        """Rename a room (place_id from get_floor_plan or get_topology); its devices stay in
+        it. A name already used by another room is refused. Recorded as actor "claude";
+        returns {"batch_id": n} (0 if the name is unchanged); undo(batch_id) restores the
+        old name."""
+        return {"batch_id": service.rename_room(ACTOR, place_id, new_name)}
+
+    # ------------------------------------------------------------ collectors
+
+    @tool(
+        title="Get collector status",
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    )
+    def get_collector_status() -> list[dict[str, Any]]:
+        """Health of each collector, by name (the ones that have run): last_ok,
+        last_error (already redacted of credentials), last_error_at, consecutive_failures
+        and next_run_at. Empty before any collector has run."""
+        with service.lock:
+            return queries.collector_status(service.conn)
 
     return mcp

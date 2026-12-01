@@ -48,7 +48,6 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-import sqlite3
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlencode
@@ -87,7 +86,7 @@ from lanscape_atlas.web.pages import (
     csrf_form,
     render,
 )
-from lanscape_atlas.web.search import SEARCH_LIMIT, SearchQuery, search_devices
+from lanscape_atlas.web.search import SearchQuery, search_all
 
 router = APIRouter(include_in_schema=False)
 
@@ -300,33 +299,12 @@ def floorplan_page(request: Request) -> HTMLResponse:
     return _page(request, _flash(request))
 
 
-def search_rooms(
-    conn: sqlite3.Connection, q: str, *, limit: int = SEARCH_LIMIT
-) -> list[dict[str, Any]]:
-    """Rooms whose name contains ``q`` (case-insensitive, literal), prefix matches first.
-
-    The caller holds ``service.lock``. A blank ``q`` gives ``[]``.
-    """
-    text = q.strip().casefold()
-    if not text:
-        return []
-    hits = []
-    for place_id, name in conn.execute("SELECT id, name FROM place"):
-        folded = str(name).casefold()
-        if text in folded:
-            hits.append((0 if folded.startswith(text) else 1, folded, int(place_id), str(name)))
-    hits.sort()
-    return [{"kind": "room", "place_id": h[2], "name": h[3]} for h in hits[:limit]]
-
-
 @router.get("/floorplan/search")
 def floorplan_search(request: Request, q: SearchQuery = "") -> list[dict[str, Any]]:
     """Ranked devices (``web.search``) then matching rooms, for the page's search box."""
     svc = _service(request)
     with svc.lock:
-        devices = search_devices(svc.conn, q, window_min=svc.ip_match_window_min)
-        rooms = search_rooms(svc.conn, q)
-    return [{"kind": "device", **d} for d in devices] + rooms
+        return search_all(svc.conn, q, window_min=svc.ip_match_window_min)
 
 
 @router.get("/floorplan/plan.{ext}", response_model=None)

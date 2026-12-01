@@ -48,6 +48,19 @@ EXPECTED = {
     "ble_candidates",
     "claim_ble",
     "hide_ble",
+    "unclaim_ble",
+    "unhide_ble",
+    "link_scanner",
+    "get_ble_identities",
+    "list_ble_hidden",
+    "list_ble_scanners",
+    "get_topology",
+    "add_link",
+    "remove_link",
+    "add_placeholder",
+    "save_room",
+    "rename_room",
+    "get_collector_status",
 }
 
 
@@ -118,7 +131,7 @@ def _unwrap(r: CallToolResult) -> Any:
     return sc
 
 
-async def _call(c: Client, name: str, **args: Any) -> CallToolResult:
+async def _call(c: Client, name: str, /, **args: Any) -> CallToolResult:
     return await c.call_tool(name, args)
 
 
@@ -135,7 +148,7 @@ async def test_tool_names_exact(app: FastAPI) -> None:
     async with _session(app) as client:
         tools = (await client.list_tools()).tools
         assert {t.name for t in tools} == EXPECTED
-        assert len(tools) == 17
+        assert len(tools) == len(EXPECTED) == 30
         assert set(TOOL_NAMES) == EXPECTED
         for t in tools:
             assert t.description and len(t.description) > 20, t.name
@@ -920,3 +933,237 @@ def test_error_message_maps_only_domain_errors() -> None:
     assert error_message(OverflowError("Python int too large")) == "integer out of range"
     assert error_message(KeyError("x")) is None
     assert error_message(ValueError("x")) is None
+
+
+# ------------------------------------------------- parity: topology, rooms, ble, collectors
+
+SQUARE = [[0.1, 0.1], [0.5, 0.1], [0.5, 0.5], [0.1, 0.5]]
+NEW_TOOLS = (
+    "unclaim_ble",
+    "unhide_ble",
+    "link_scanner",
+    "get_ble_identities",
+    "list_ble_hidden",
+    "list_ble_scanners",
+    "get_topology",
+    "add_link",
+    "remove_link",
+    "add_placeholder",
+    "save_room",
+    "rename_room",
+    "get_collector_status",
+)
+READ_ONLY = {
+    "get_ble_identities",
+    "list_ble_hidden",
+    "list_ble_scanners",
+    "get_topology",
+    "get_collector_status",
+}
+
+
+def _actor(db: sqlite3.Connection, batch_id: int) -> str:
+    return str(db.execute("select actor from batch where id = ?", (batch_id,)).fetchone()[0])
+
+
+def test_parity_tools_are_in_the_instructions() -> None:
+    from lanscape_atlas.mcp_server import INSTRUCTIONS
+
+    assert set(NEW_TOOLS) <= set(TOOL_NAMES)
+    for name in NEW_TOOLS:
+        assert name in INSTRUCTIONS, name
+
+
+def test_nightly_jobs_are_not_tools() -> None:
+    for name in TOOL_NAMES:
+        assert not name.startswith(("expire_", "prune_")), name
+
+
+async def test_parity_tool_annotations(app: FastAPI) -> None:
+    async with _session(app) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    for name in NEW_TOOLS:
+        hints = tools[name].annotations
+        assert tools[name].title and hints is not None, name
+        assert hints.read_only_hint is (name in READ_ONLY), name
+
+
+async def test_topology_placeholder_and_links(app: FastAPI) -> None:
+    db = app.state.service.conn
+    async with _session(app) as c:
+        before = _data(await _call(c, "get_topology"))
+        assert set(before) == {"nodes", "edges", "places"}
+        assert before["nodes"] and any(e["manual"] is False for e in before["edges"])
+        ph = _data(await _call(c, "add_placeholder", name="  Hall switch ", type="switch"))
+        assert _actor(db, ph["batch_id"]) == "claude"
+        a = ph["device_id"]
+        b = before["nodes"][0]["id"]
+        link = _data(await _call(c, "add_link", a_device_id=a, b_device_id=b, kind="wired"))
+        assert _actor(db, link["batch_id"]) == "claude"
+        after = _data(await _call(c, "get_topology"))
+        node = next(n for n in after["nodes"] if n["id"] == a)
+        assert (node["name"], node["type"], node["placeholder"]) == ("Hall switch", "switch", True)
+        assert {
+            "id": link["link_id"],
+            "source": a,
+            "target": b,
+            "kind": "wired",
+            "manual": True,
+        } in after["edges"]
+        gone = _data(await _call(c, "remove_link", link_id=link["link_id"]))
+        assert _actor(db, gone["batch_id"]) == "claude"
+        assert all(
+            e["id"] != link["link_id"] for e in _data(await _call(c, "get_topology"))["edges"]
+        )
+        _data(await _call(c, "undo", batch_id=gone["batch_id"]))
+        assert any(
+            e["id"] == link["link_id"] for e in _data(await _call(c, "get_topology"))["edges"]
+        )
+        _data(await _call(c, "undo", batch_id=link["batch_id"]))
+        assert all(
+            e["id"] != link["link_id"] for e in _data(await _call(c, "get_topology"))["edges"]
+        )
+
+
+async def test_topology_tool_errors(app: FastAPI) -> None:
+    async with _session(app) as c:
+        nodes = _data(await _call(c, "get_topology"))["nodes"]
+        a, b = nodes[0]["id"], nodes[1]["id"]
+        same = await _call(c, "add_link", a_device_id=a, b_device_id=a, kind="wired")
+        assert same.is_error and _text(same) == "a link needs two different devices"
+        kind = await _call(c, "add_link", a_device_id=a, b_device_id=b, kind="laser")
+        assert kind.is_error and "link kind must be one of" in _text(kind)
+        ghost = await _call(c, "add_link", a_device_id=a, b_device_id=999999, kind="wired")
+        assert ghost.is_error and _text(ghost) == "device 999999 not found"
+        long = await _call(
+            c, "add_link", a_device_id=a, b_device_id=b, kind="wired", detail="x" * 201
+        )
+        assert long.is_error and "detail" in _text(long)
+        huge = await _call(c, "add_link", a_device_id=a, b_device_id=2**63, kind="wired")
+        assert huge.is_error and "b_device_id" in _text(huge)
+        assert (await _call(c, "remove_link", link_id=999999)).is_error
+        no_link = await _call(c, "remove_link", link_id=999999)
+        assert _text(no_link) == "link 999999 not found"
+        blank = await _call(c, "add_placeholder", name="  ", type="switch")
+        assert blank.is_error and "name" in _text(blank)
+        assert (await _call(c, "add_placeholder", name="x" * 201, type="switch")).is_error
+
+
+async def test_save_and_rename_room(app: FastAPI) -> None:
+    db = app.state.service.conn
+    async with _session(app) as c:
+        saved = _data(await _call(c, "save_room", name=" Study ", polygon=SQUARE))
+        assert saved["batch_id"] > 0 and _actor(db, saved["batch_id"]) == "claude"
+        rooms = _data(await _call(c, "get_floor_plan"))["rooms"]
+        (room,) = [r for r in rooms if r["name"] == "Study"]
+        assert room["polygon"] == SQUARE
+        assert _data(await _call(c, "save_room", name="Study", polygon=SQUARE)) == {"batch_id": 0}
+        renamed = _data(await _call(c, "rename_room", place_id=room["id"], new_name="Office"))
+        assert renamed["batch_id"] > 0 and _actor(db, renamed["batch_id"]) == "claude"
+        names = {r["id"]: r["name"] for r in _data(await _call(c, "get_floor_plan"))["rooms"]}
+        assert names[room["id"]] == "Office"
+        assert _data(await _call(c, "rename_room", place_id=room["id"], new_name="Office")) == {
+            "batch_id": 0
+        }
+        _data(await _call(c, "undo", batch_id=renamed["batch_id"]))
+        names = {r["id"]: r["name"] for r in _data(await _call(c, "get_floor_plan"))["rooms"]}
+        assert names[room["id"]] == "Study"
+
+
+async def test_room_tool_errors(app: FastAPI) -> None:
+    async with _session(app) as c:
+        a = _data(await _call(c, "save_room", name="A", polygon=SQUARE))
+        assert a["batch_id"] > 0
+        _data(await _call(c, "save_room", name="B", polygon=SQUARE))
+        rooms = {r["name"]: r["id"] for r in _data(await _call(c, "get_floor_plan"))["rooms"]}
+        taken = await _call(c, "rename_room", place_id=rooms["A"], new_name="B")
+        assert taken.is_error and "already exists" in _text(taken)
+        blank = await _call(c, "rename_room", place_id=rooms["A"], new_name="  ")
+        assert blank.is_error and "new_name" in _text(blank)
+        missing = await _call(c, "rename_room", place_id=99999, new_name="Z")
+        assert missing.is_error and _text(missing) == "place 99999 not found"
+        for bad in ([[0, 0], [1, 1]], [[0, 0], [1, 0], [1.5, 1]], [[0, 0], [1, 0], [0.5, -0.1]]):
+            r = await _call(c, "save_room", name="Bad", polygon=bad)
+            assert r.is_error, bad
+        assert (await _call(c, "save_room", name="  ", polygon=SQUARE)).is_error
+        names = {r["name"] for r in _data(await _call(c, "get_floor_plan"))["rooms"]}
+        assert "Bad" not in names
+
+
+async def test_ble_ids_unclaim_unhide_and_link_scanner(app: FastAPI, clock: FixedClock) -> None:
+    from lanscape_atlas.bluetooth.match import Identity
+    from test_ble_api import StubRuntime, candidate
+
+    svc = app.state.service
+    db = svc.conn
+    dev, host = (r["id"] for r in db.execute("select id from device order by id limit 2"))
+    svc.claim_ble("user", Identity("address", BLE_ADDR), device_id=dev)
+    svc.upsert_scanners({"esp-proxy": "ESP proxy"}, clock())
+    app.state.bluetooth = StubRuntime([candidate(clock)], db=db)
+    async with _session(app) as c:
+        (ident,) = _data(await _call(c, "get_ble_identities", device_id=dev))
+        assert (ident["kind"], ident["value"]) == ("address", BLE_ADDR)
+        assert _data(await _call(c, "get_ble_identities", device_id=host)) == []
+        ghost = await _call(c, "get_ble_identities", device_id=999999)
+        assert ghost.is_error and _text(ghost) == "device 999999 not found"
+
+        un = _data(await _call(c, "unclaim_ble", identity_id=ident["id"]))
+        assert _actor(db, un["batch_id"]) == "claude"
+        assert _data(await _call(c, "get_ble_identities", device_id=dev)) == []
+        _data(await _call(c, "undo", batch_id=un["batch_id"]))
+        assert len(_data(await _call(c, "get_ble_identities", device_id=dev))) == 1
+        miss = await _call(c, "unclaim_ble", identity_id=999)
+        assert miss.is_error and _text(miss) == "ble_identity 999 not found"
+
+        (scanner,) = _data(await _call(c, "list_ble_scanners"))
+        assert scanner["source"] == "esp-proxy" and scanner["device_id"] is None
+        link = _data(await _call(c, "link_scanner", scanner_id=scanner["id"], device_id=host))
+        assert link["batch_id"] > 0 and _actor(db, link["batch_id"]) == "claude"
+        (scanner,) = _data(await _call(c, "list_ble_scanners"))
+        assert scanner["device_id"] == host
+        same = _data(await _call(c, "link_scanner", scanner_id=scanner["id"], device_id=host))
+        assert same == {"batch_id": 0}
+        _data(await _call(c, "link_scanner", scanner_id=scanner["id"], device_id=None))
+        assert _data(await _call(c, "list_ble_scanners"))[0]["device_id"] is None
+        assert (await _call(c, "link_scanner", scanner_id=999, device_id=None)).is_error
+        no_dev = await _call(c, "link_scanner", scanner_id=scanner["id"], device_id=999999)
+        assert no_dev.is_error and _text(no_dev) == "device 999999 not found"
+
+        _data(await _call(c, "unclaim_ble", identity_id=ident["id"]))  # hiding needs it unclaimed
+        hid = _data(await _call(c, "hide_ble", candidate=BLE_KEY))
+        assert _data(await _call(c, "ble_candidates"))["candidates"] == []
+        (row,) = _data(await _call(c, "list_ble_hidden"))
+        assert row["id"] == hid["id"] and row["label"] == "Tag"
+        assert BLE_ADDR not in json.dumps(row)
+        un_hide = _data(await _call(c, "unhide_ble", hidden_id=row["id"]))
+        assert _actor(db, un_hide["batch_id"]) == "claude"
+        assert _data(await _call(c, "list_ble_hidden")) == []
+        assert [x["identity"] for x in _data(await _call(c, "ble_candidates"))["candidates"]] == [
+            BLE_KEY
+        ]
+        again = await _call(c, "unhide_ble", hidden_id=row["id"])
+        assert again.is_error and _text(again) == f"ble_hidden {row['id']} not found"
+        _data(await _call(c, "undo", batch_id=un_hide["batch_id"]))
+        assert len(_data(await _call(c, "list_ble_hidden"))) == 1
+
+
+async def test_get_collector_status(app: FastAPI) -> None:
+    db = app.state.service.conn
+    async with _session(app) as c:
+        assert _data(await _call(c, "get_collector_status")) == []
+        with db:
+            db.execute(
+                "INSERT INTO collector_status(name, last_error, consecutive_failures)"
+                " VALUES ('arp', 'boom ***', 2)"
+            )
+        rows = _data(await _call(c, "get_collector_status"))
+    assert rows == [
+        {
+            "name": "arp",
+            "last_ok": None,
+            "last_error": "boom ***",
+            "last_error_at": None,
+            "consecutive_failures": 2,
+            "next_run_at": None,
+        }
+    ]

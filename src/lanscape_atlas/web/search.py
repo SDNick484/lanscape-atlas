@@ -1,4 +1,4 @@
-"""Device search shared by the topology page (and the floor plan search that reuses it).
+"""Device search shared by the topology page, the floor plan search and ``GET /api/v1/search``.
 
 ``search_devices`` wraps the shared matcher (``queries.list_devices(q=)``) and then ranks
 the matches with ``rank_device_matches``, which is pure so any page can reuse it on rows
@@ -78,3 +78,32 @@ def search_devices(
         return []
     rows = q_.list_devices(conn, q=q, limit=MATCH_FETCH_LIMIT, window_min=window_min)
     return rank_device_matches(rows, q, limit=limit)
+
+
+def search_rooms(
+    conn: sqlite3.Connection, q: str, *, limit: int = SEARCH_LIMIT
+) -> list[dict[str, Any]]:
+    """Rooms whose name contains ``q`` (case-insensitive, literal), prefix matches first.
+
+    The caller holds ``service.lock``. A blank ``q`` gives ``[]``.
+    """
+    text = q.strip().casefold()
+    if not text:
+        return []
+    hits = []
+    for place_id, name in conn.execute("SELECT id, name FROM place"):
+        folded = str(name).casefold()
+        if text in folded:
+            hits.append((0 if folded.startswith(text) else 1, folded, int(place_id), str(name)))
+    hits.sort()
+    return [{"kind": "room", "place_id": h[2], "name": h[3]} for h in hits[:limit]]
+
+
+def search_all(conn: sqlite3.Connection, q: str, *, window_min: int) -> list[dict[str, Any]]:
+    """Ranked devices (``kind: "device"``) then matching rooms (``kind: "room"``).
+
+    One answer for the floor plan's search box and ``GET /api/v1/search``. The caller
+    holds ``service.lock``; a blank ``q`` gives ``[]``.
+    """
+    devices = search_devices(conn, q, window_min=window_min)
+    return [{"kind": "device", **d} for d in devices] + search_rooms(conn, q)
