@@ -76,6 +76,7 @@ from typing import Any
 from lanscape_atlas.bluetooth.aggregator import BLE_MINUTE_FMT, HIDDEN_LABEL_MAX, MinuteRow
 from lanscape_atlas.bluetooth.match import Identity, check_canonical, hidden_digest
 from lanscape_atlas.clock import Clock, iso
+from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.events import EVENT_CHANGE_APPLIED, Event, EventBus
 from lanscape_atlas.floorplan.geometry import (
     check_aspect,
@@ -261,7 +262,7 @@ class ShapeEdit:
 class ShapeRule:
     """How ``save_shapes`` validates one kind of shape.
 
-    ``parse`` takes the raw geometry and returns it canonical (or raises ``ValueError``).
+    ``parse`` takes the raw geometry and returns it canonical (or raises ``Invalid``).
     ``label`` is ``"none"`` (must be None), ``"optional"`` or ``"required"``; a label
     is stripped and at most ``SHAPE_LABEL_MAX`` characters.
     """
@@ -342,25 +343,25 @@ def _is_number(value: Any) -> bool:
 def _text(label: str, value: object, limit: int) -> str | None:
     """User text -> stored value: trimmed, empty becomes ``None``, over ``limit`` refused.
 
-    ``ValueError`` names the field and the limit; the text is never truncated.
+    ``Invalid`` names the field and the limit; the text is never truncated.
     """
     if value is None:
         return None
     if not isinstance(value, str):
-        raise ValueError(f"{label} must be a string or None, got {value!r}")
+        raise Invalid(f"{label} must be a string or None, got {value!r}")
     value = value.strip()
     if len(value) > limit:
-        raise ValueError(f"{label} must be at most {limit} characters, got {len(value)}")
+        raise Invalid(f"{label} must be at most {limit} characters, got {len(value)}")
     return value or None
 
 
 def _required_text(label: str, value: object, limit: int) -> str:
     """As ``_text`` but blank is refused too."""
     if not isinstance(value, str):
-        raise ValueError(f"{label} must be a non-empty string")
+        raise Invalid(f"{label} must be a non-empty string")
     cleaned = _text(label, value, limit)
     if cleaned is None:
-        raise ValueError(f"{label} must be a non-empty string")
+        raise Invalid(f"{label} must be a non-empty string")
     return cleaned
 
 
@@ -414,14 +415,14 @@ class Service:
     @staticmethod
     def _check_actor(actor: str) -> None:
         if actor not in WRITE_ACTORS:
-            raise ValueError(f"actor must be one of {sorted(WRITE_ACTORS)}, got {actor!r}")
+            raise Invalid(f"actor must be one of {sorted(WRITE_ACTORS)}, got {actor!r}")
 
     def _device_row(self, device_id: int) -> sqlite3.Row:
         row: sqlite3.Row | None = self.conn.execute(
             "SELECT * FROM device WHERE id = ?", (device_id,)
         ).fetchone()
         if row is None:
-            raise KeyError(f"no device with id {device_id}")
+            raise NotFound(f"no device with id {device_id}")
         return row
 
     def _source(self, entity: str, entity_id: int, field: str) -> tuple[str | None, str | None]:
@@ -480,23 +481,23 @@ class Service:
         """Check ``fields`` and return them with the text fields normalised."""
         unknown = set(fields) - USER_FIELDS
         if unknown:
-            raise ValueError(f"not user-editable device fields: {sorted(unknown)}")
+            raise Invalid(f"not user-editable device fields: {sorted(unknown)}")
         clean = dict(fields)
         for field, value in fields.items():
             if field == "trust" and value not in TRUST_VALUES:
-                raise ValueError(f"trust must be one of {sorted(TRUST_VALUES)}, got {value!r}")
+                raise Invalid(f"trust must be one of {sorted(TRUST_VALUES)}, got {value!r}")
             if field == "scan_policy" and value not in SCAN_POLICY_VALUES:
-                raise ValueError(
+                raise Invalid(
                     f"scan_policy must be one of {sorted(SCAN_POLICY_VALUES)}, got {value!r}"
                 )
             if field in ("pos_x", "pos_y") and value is not None and not _is_number(value):
-                raise ValueError(f"{field} must be a number or None, got {value!r}")
+                raise Invalid(f"{field} must be a number or None, got {value!r}")
             if (
                 field == "place_id"
                 and value is not None
                 and (not isinstance(value, int) or isinstance(value, bool))
             ):
-                raise ValueError(f"place_id must be an int or None, got {value!r}")
+                raise Invalid(f"place_id must be an int or None, got {value!r}")
             if field in _TEXT_FIELDS:
                 clean[field] = _text(field, value, TEXT_LIMITS[field])
         return clean
@@ -539,7 +540,7 @@ class Service:
         the caller (Ingestor) owns both and should hold ``self.lock``.
         """
         if field not in PROVENANCE_FIELDS:
-            raise ValueError(f"collectors may only set {sorted(PROVENANCE_FIELDS)}, not {field!r}")
+            raise Invalid(f"collectors may only set {sorted(PROVENANCE_FIELDS)}, not {field!r}")
         with self.lock:
             if not self.collector_may_set(device_id, field):
                 return False
@@ -556,14 +557,14 @@ class Service:
     def update_device(self, actor: str, device_id: int, fields: dict[str, Any]) -> int:
         """Set user-editable fields; returns the batch id, or 0 if nothing changed.
 
-        ``pos_x``/``pos_y`` are refused (``ValueError``): points go through
+        ``pos_x``/``pos_y`` are refused (``Invalid``): points go through
         ``place_devices``, which checks containment. A ``place_id`` change
         clears the device's point in the same batch, and a change to ``None``
         also clears ``roaming`` (roaming needs a room).
         """
         self._check_actor(actor)
         if "pos_x" in fields or "pos_y" in fields:
-            raise ValueError("pos_x and pos_y cannot be set here; set positions with place_devices")
+            raise Invalid("pos_x and pos_y cannot be set here; set positions with place_devices")
         fields = self._validate_device_fields(fields)
         batch_id = 0
         with self._write_txn():
@@ -574,7 +575,7 @@ class Service:
                 and self.conn.execute("SELECT 1 FROM place WHERE id = ?", (place_id,)).fetchone()
                 is None
             ):
-                raise ValueError(f"no place with id {place_id}")
+                raise Invalid(f"no place with id {place_id}")
             changed = {f: v for f, v in fields.items() if row[f] != v}
             if "place_id" in changed:
                 changed.update(self._leaving_room(row, changed["place_id"]))
@@ -628,7 +629,7 @@ class Service:
 
         The name is stripped of leading and trailing whitespace first.
 
-        ``polygon`` is validated by ``parse_polygon`` (``ValueError``, nothing
+        ``polygon`` is validated by ``parse_polygon`` (``Invalid``, nothing
         written) and stored as ``json.dumps`` of the point lists so the text is
         stable. Creation follows the ``set_place`` pattern, so undo deletes the
         place. Redrawing a room clears, in the same batch, the point of every
@@ -683,7 +684,7 @@ class Service:
     def rename_room(self, actor: str, place_id: int, new_name: str) -> int:
         """Rename a place, keeping its id (and so its devices); returns the batch id.
 
-        ``KeyError`` for an unknown place; ``ValueError`` for a blank or taken name.
+        ``NotFound`` for an unknown place; ``Invalid`` for a blank or taken name.
         Returns 0 if the name is unchanged.
         """
         self._check_actor(actor)
@@ -692,10 +693,10 @@ class Service:
         with self._write_txn():
             row = self.conn.execute("SELECT name FROM place WHERE id = ?", (place_id,)).fetchone()
             if row is None:
-                raise KeyError(f"no place with id {place_id}")
+                raise NotFound(f"no place with id {place_id}")
             if row[0] != new_name:
                 if self.conn.execute("SELECT 1 FROM place WHERE name = ?", (new_name,)).fetchone():
-                    raise ValueError(f"a place named {new_name!r} already exists")
+                    raise Invalid(f"a place named {new_name!r} already exists")
                 batch_id = self.begin_batch(actor)
                 self._write_field(batch_id, "place", place_id, "name", row[0], new_name, actor)
         self._publish(batch_id, actor)
@@ -715,7 +716,7 @@ class Service:
           is accepted.
         - An image plan: replaces the image field by field; the aspect ratio must match.
 
-        ``ValueError`` (nothing written) for bad arguments or a refused aspect.
+        ``Invalid`` (nothing written) for bad arguments or a refused aspect.
         """
         self._check_actor(actor)
         if (
@@ -726,11 +727,11 @@ class Service:
             or width <= 0
             or height <= 0
         ):
-            raise ValueError("width and height must be positive integers")
+            raise Invalid("width and height must be positive integers")
         if not isinstance(sha256, str) or not sha256:
-            raise ValueError("sha256 must be a non-empty string")
+            raise Invalid("sha256 must be a non-empty string")
         if not isinstance(file_name, str) or not file_name:
-            raise ValueError("file_name must be a non-empty string")
+            raise Invalid("file_name must be a non-empty string")
         with self._write_txn():
             cur = self.conn.execute("SELECT * FROM floor_plan WHERE id = 1").fetchone()
             image = {"width": width, "height": height, "sha256": sha256, "file_name": file_name}
@@ -741,8 +742,8 @@ class Service:
                 if self._plan_has_drawing():
                     try:
                         check_aspect(int(cur["width"]), int(cur["height"]), width, height)
-                    except ValueError:
-                        raise ValueError(
+                    except Invalid:
+                        raise Invalid(
                             "aspect ratio differs from the blank plan, and rooms are drawn on"
                             " it: crop the image to the plan's proportions first"
                         ) from None
@@ -765,20 +766,20 @@ class Service:
         Only when no plan exists. Each side must be 1,000 to 300,000 mm; both are
         stored rounded to whole mm as ``width``/``height``, with ``width_mm = width``.
         Logged as a row-level ``'*'`` creation (undo deletes the row, redo re-creates
-        it). ``ValueError`` otherwise, with nothing written.
+        it). ``Invalid`` otherwise, with nothing written.
         """
         self._check_actor(actor)
         sides = []
         for name, value in (("width", width_mm), ("depth", height_mm)):
             if not _is_number(value) or not math.isfinite(value):
-                raise ValueError(f"{name} must be a number of millimetres")
+                raise Invalid(f"{name} must be a number of millimetres")
             if not BLANK_MIN_MM <= value <= BLANK_MAX_MM:
-                raise ValueError(f"{name} must be between 1 m and 300 m (3.3 ft and 984 ft)")
+                raise Invalid(f"{name} must be between 1 m and 300 m (3.3 ft and 984 ft)")
             sides.append(round(value))
         self._check_units(units)
         with self._write_txn():
             if self.conn.execute("SELECT 1 FROM floor_plan WHERE id = 1").fetchone():
-                raise ValueError("a floor plan already exists")
+                raise Invalid("a floor plan already exists")
             batch_id = self.begin_batch(actor)
             self._create_plan(
                 batch_id,
@@ -796,7 +797,7 @@ class Service:
     def set_plan_scale(self, actor: str, *, width_mm: float) -> int:
         """Set an image plan's real-world width in mm; returns the batch id (0 if unchanged).
 
-        A logged field write on ``floor_plan.width_mm``. Refused (``ValueError``) with
+        A logged field write on ``floor_plan.width_mm``. Refused (``Invalid``) with
         no plan, on a blank plan (its scale is its size), or for a width that is not
         a finite number in (0, 1,000,000] mm. Rooms and devices keep their
         normalized positions, so only displayed lengths change.
@@ -807,12 +808,12 @@ class Service:
             or not math.isfinite(width_mm)
             or not 0 < width_mm <= SCALE_MAX_MM
         ):
-            raise ValueError("width_mm must be a number of millimetres above 0 and up to 1 km")
+            raise Invalid("width_mm must be a number of millimetres above 0 and up to 1 km")
         batch_id = 0
         with self._write_txn():
             cur = self._plan_row()
             if cur["sha256"] is None:
-                raise ValueError("a blank plan's scale is its size; it cannot be set")
+                raise Invalid("a blank plan's scale is its size; it cannot be set")
             value = float(width_mm)
             if cur["width_mm"] != value:
                 batch_id = self.begin_batch(actor)
@@ -825,7 +826,7 @@ class Service:
     def set_plan_units(self, actor: str, units: str) -> int:
         """Set the plan's display units ('imperial' or 'metric'); returns the batch id.
 
-        A logged field write on ``floor_plan.units``; 0 if unchanged. ``ValueError``
+        A logged field write on ``floor_plan.units``; 0 if unchanged. ``Invalid``
         for other values or when there is no plan.
         """
         self._check_actor(actor)
@@ -842,14 +843,14 @@ class Service:
     @staticmethod
     def _check_units(units: object) -> None:
         if units not in PLAN_UNITS:
-            raise ValueError(f"units must be one of {sorted(PLAN_UNITS)}, got {units!r}")
+            raise Invalid(f"units must be one of {sorted(PLAN_UNITS)}, got {units!r}")
 
     def _plan_row(self) -> sqlite3.Row:
         row: sqlite3.Row | None = self.conn.execute(
             "SELECT * FROM floor_plan WHERE id = 1"
         ).fetchone()
         if row is None:
-            raise ValueError("there is no floor plan yet")
+            raise Invalid("there is no floor plan yet")
         return row
 
     def _plan_has_drawing(self) -> bool:
@@ -911,7 +912,7 @@ class Service:
         saw for it (0 if none; a missing entry counts as 0). In one transaction,
         and before anything is written: every placement is validated (shape,
         known device, known place, point inside the room's polygon:
-        ``ValueError``, ``KeyError`` for an unknown device), then any device
+        ``Invalid``, ``NotFound`` for an unknown device), then any device
         whose ``queries.last_placement_batch`` is newer than ``based_on`` raises
         ``StaleWrite`` listing all such ids. Only changed fields are logged.
         Returns the batch id, or 0 if nothing changed.
@@ -922,10 +923,10 @@ class Service:
         ids = [p.device_id for p in placements]
         dupes = sorted({d for d in ids if ids.count(d) > 1})
         if dupes:
-            raise ValueError(f"devices listed more than once: {dupes}")
+            raise Invalid(f"devices listed more than once: {dupes}")
         for device_id, seen in based_on.items():
             if isinstance(seen, bool) or not isinstance(seen, int):
-                raise ValueError(f"based_on[{device_id}] must be an int, got {seen!r}")
+                raise Invalid(f"based_on[{device_id}] must be an int, got {seen!r}")
         batch_id = 0
         with self._write_txn():
             rows = {p.device_id: self._device_row(p.device_id) for p in placements}
@@ -938,7 +939,7 @@ class Service:
                         "SELECT polygon FROM place WHERE id = ?", (p.place_id,)
                     ).fetchone()
                     if prow is None:
-                        raise ValueError(f"no place with id {p.place_id}")
+                        raise Invalid(f"no place with id {p.place_id}")
                     polygons[p.place_id] = (
                         None if prow[0] is None else parse_polygon(json.loads(prow[0]))
                     )
@@ -946,9 +947,9 @@ class Service:
                     continue
                 polygon = polygons[p.place_id]
                 if polygon is None:
-                    raise ValueError(f"place {p.place_id} has no polygon; draw the room first")
+                    raise Invalid(f"place {p.place_id} has no polygon; draw the room first")
                 if not point_in_polygon(p.x, p.y, polygon):
-                    raise ValueError(
+                    raise Invalid(
                         f"point ({p.x}, {p.y}) for device {p.device_id} is outside"
                         f" place {p.place_id}"
                     )
@@ -978,29 +979,29 @@ class Service:
 
     @staticmethod
     def _validate_placement(p: Placement) -> None:
-        """Shape checks for one Placement (no database access); ``ValueError`` on failure."""
+        """Shape checks for one Placement (no database access); ``Invalid`` on failure."""
         if not isinstance(p, Placement):
-            raise ValueError(f"expected a Placement, got {p!r}")
+            raise Invalid(f"expected a Placement, got {p!r}")
         if isinstance(p.device_id, bool) or not isinstance(p.device_id, int):
-            raise ValueError(f"device_id must be an int, got {p.device_id!r}")
+            raise Invalid(f"device_id must be an int, got {p.device_id!r}")
         if p.place_id is not None and (
             isinstance(p.place_id, bool) or not isinstance(p.place_id, int)
         ):
-            raise ValueError(f"place_id must be an int or None, got {p.place_id!r}")
+            raise Invalid(f"place_id must be an int or None, got {p.place_id!r}")
         for label, value in (("x", p.x), ("y", p.y)):
             if value is not None and not _is_number(value):
-                raise ValueError(f"{label} must be a number or None, got {value!r}")
+                raise Invalid(f"{label} must be a number or None, got {value!r}")
         if not isinstance(p.roaming, bool):
-            raise ValueError(f"roaming must be a bool, got {p.roaming!r}")
+            raise Invalid(f"roaming must be a bool, got {p.roaming!r}")
         has_x, has_y = p.x is not None, p.y is not None
         if p.roaming:
             if p.place_id is None or has_x or has_y:
-                raise ValueError(f"device {p.device_id}: roaming needs a place_id and no point")
+                raise Invalid(f"device {p.device_id}: roaming needs a place_id and no point")
             return
         if has_x != has_y:
-            raise ValueError(f"device {p.device_id}: x and y must both be set or both be None")
+            raise Invalid(f"device {p.device_id}: x and y must both be set or both be None")
         if has_x and p.place_id is None:
-            raise ValueError(f"device {p.device_id}: a point needs a place_id")
+            raise Invalid(f"device {p.device_id}: a point needs a place_id")
 
     def save_shapes(
         self,
@@ -1014,7 +1015,7 @@ class Service:
         """Create, edit and delete drawn shapes in one batch; returns the batch id (0 if none).
 
         Everything is checked before anything is written, in one transaction:
-        - each shape against ``SHAPE_RULES`` for its kind (``ValueError``; kinds the
+        - each shape against ``SHAPE_RULES`` for its kind (``Invalid``; kinds the
           schema allows but no rule covers yet are refused as "not supported yet");
           an edit keeps the shape's kind;
         - plan-size checks (``ShapeRule.fit``): a furniture rectangle whose rotated
@@ -1023,7 +1024,7 @@ class Service:
           (``queries.last_shapes_batch``). A newer one raises ``StaleShapes`` before
           ids are looked up, so a shape deleted elsewhere reads as stale, not unknown;
         - ids: each listed once across ``updates`` and ``deletes``, and existing
-          (``KeyError`` otherwise);
+          (``NotFound`` otherwise);
         - at most ``SHAPES_MAX`` shapes on the plan afterwards.
         Deletions, then edits (only changed fields are logged), then creations.
         """
@@ -1034,11 +1035,11 @@ class Service:
         edits = self._edits(updates)
         gone = [self._shape_id(d) for d in deletes]
         if isinstance(based_on, bool) or not isinstance(based_on, int):
-            raise ValueError(f"based_on must be an int, got {based_on!r}")
+            raise Invalid(f"based_on must be an int, got {based_on!r}")
         ids = [e.id for e in edits] + gone
         dupes = sorted({i for i in ids if ids.count(i) > 1})
         if dupes:
-            raise ValueError(f"shapes listed more than once: {dupes}")
+            raise Invalid(f"shapes listed more than once: {dupes}")
         batch_id = 0
         with self._write_txn():
             self._plan_row()
@@ -1060,7 +1061,7 @@ class Service:
                     changed.append((e.id, diff))
             total = self.conn.execute("SELECT count(*) FROM plan_shape").fetchone()[0]
             if int(total) - len(gone) + len(new) > SHAPES_MAX:
-                raise ValueError(f"a plan holds at most {SHAPES_MAX} shapes")
+                raise Invalid(f"a plan holds at most {SHAPES_MAX} shapes")
             if not (gone or changed or new):
                 return 0
             batch_id = self.begin_batch(actor)
@@ -1083,20 +1084,20 @@ class Service:
     def _news(creates: Sequence[NewShape]) -> list[NewShape]:
         for c in creates:
             if not isinstance(c, NewShape):
-                raise ValueError(f"expected a NewShape, got {c!r}")
+                raise Invalid(f"expected a NewShape, got {c!r}")
         return list(creates)
 
     def _edits(self, updates: Sequence[ShapeEdit]) -> list[ShapeEdit]:
         for u in updates:
             if not isinstance(u, ShapeEdit):
-                raise ValueError(f"expected a ShapeEdit, got {u!r}")
+                raise Invalid(f"expected a ShapeEdit, got {u!r}")
             self._shape_id(u.id)
         return list(updates)
 
     @staticmethod
     def _shape_id(value: object) -> int:
         if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError(f"a shape id must be an int, got {value!r}")
+            raise Invalid(f"a shape id must be an int, got {value!r}")
         return value
 
     @staticmethod
@@ -1110,23 +1111,23 @@ class Service:
     def _check_shape(kind: object, geometry: object, label: object) -> tuple[str, str | None]:
         """Validate one shape; returns its canonical geometry JSON text and label."""
         if not isinstance(kind, str) or kind not in SHAPE_KINDS:
-            raise ValueError(f"shape kind must be one of {sorted(SHAPE_KINDS)}, got {kind!r}")
+            raise Invalid(f"shape kind must be one of {sorted(SHAPE_KINDS)}, got {kind!r}")
         rule = SHAPE_RULES.get(kind)
         if rule is None:
-            raise ValueError(f"{kind} shapes are not supported yet")
+            raise Invalid(f"{kind} shapes are not supported yet")
         canonical = json.dumps(rule.parse(geometry), sort_keys=True, separators=(",", ":"))
         if label is not None and not isinstance(label, str):
-            raise ValueError(f"a {kind} label must be a string or None")
+            raise Invalid(f"a {kind} label must be a string or None")
         text = label.strip() if label is not None else None
         if rule.label == "none":
             if label is not None:
-                raise ValueError(f"a {kind} has no label")
+                raise Invalid(f"a {kind} has no label")
         elif text == "" or text is None:
             if rule.label == "required":
-                raise ValueError(f"a {kind} needs a label")
+                raise Invalid(f"a {kind} needs a label")
             text = None
         if text is not None and len(text) > SHAPE_LABEL_MAX:
-            raise ValueError(f"a {kind} label is at most {SHAPE_LABEL_MAX} characters")
+            raise Invalid(f"a {kind} label is at most {SHAPE_LABEL_MAX} characters")
         return canonical, text
 
     def _create_shape(
@@ -1156,9 +1157,9 @@ class Service:
         """Add a manual link between two devices; logged as ``entity='link', field='*'``."""
         self._check_actor(actor)
         if kind not in LINK_KINDS:
-            raise ValueError(f"link kind must be one of {sorted(LINK_KINDS)}, got {kind!r}")
+            raise Invalid(f"link kind must be one of {sorted(LINK_KINDS)}, got {kind!r}")
         if a_device_id == b_device_id:
-            raise ValueError("a link needs two different devices")
+            raise Invalid("a link needs two different devices")
         detail = _text("detail", detail, LINK_DETAIL_MAX)
         with self._write_txn():
             self._device_row(a_device_id)
@@ -1191,7 +1192,7 @@ class Service:
             f"SELECT {', '.join(_LINK_COLUMNS)} FROM link WHERE id = ?", (link_id,)
         ).fetchone()
         if row is None:
-            raise KeyError(f"no link with id {link_id}")
+            raise NotFound(f"no link with id {link_id}")
         return {c: row[c] for c in _LINK_COLUMNS}
 
     def create_placeholder_device(self, actor: str, name: str, type: str) -> tuple[int, int]:
@@ -1210,7 +1211,7 @@ class Service:
 
     @staticmethod
     def _check_new_device(name: object, type: object) -> tuple[str, str]:
-        """Normalised ``(name, type)`` for a new device; ``ValueError`` if blank or too long."""
+        """Normalised ``(name, type)`` for a new device; ``Invalid`` if blank or too long."""
         return (
             _required_text("name", name, TEXT_LIMITS["name"]),
             _required_text("type", type, TEXT_LIMITS["type"]),
@@ -1248,8 +1249,8 @@ class Service:
         provenance and any saved topology layout, Ruling 32) logged so undo
         re-inserts it with its original id. A saved layout never blocks a claim.
 
-        Raises ``KeyError`` for an unknown interface or target, and
-        ``ValueError`` if the target already owns the interface, or if the
+        Raises ``NotFound`` for an unknown interface or target, and
+        ``Invalid`` if the target already owns the interface, or if the
         source would be deleted but still has links, Bluetooth identities, a
         linked Bluetooth scanner, or a non-null curated field
         (name, type, icon, place_id, owner, notes, pos_x, pos_y) whose value
@@ -1266,11 +1267,11 @@ class Service:
                 "SELECT device_id FROM interface WHERE id = ?", (interface_id,)
             ).fetchone()
             if irow is None:
-                raise KeyError(f"no interface with id {interface_id}")
+                raise NotFound(f"no interface with id {interface_id}")
             self._device_row(device_id)
             source = int(irow[0])
             if source == device_id:
-                raise ValueError(f"interface {interface_id} already belongs to device {device_id}")
+                raise Invalid(f"interface {interface_id} already belongs to device {device_id}")
             remaining = self.conn.execute(
                 "SELECT count(*) FROM interface WHERE device_id = ? AND id != ?",
                 (source, interface_id),
@@ -1305,9 +1306,9 @@ class Service:
         position. Not restored by undo: raw ``observation`` rows (detached from
         the interface, then pruned by retention) and Bluetooth sightings.
 
-        Refuses, deleting nothing, with ``ValueError``: a device that has links
+        Refuses, deleting nothing, with ``Invalid``: a device that has links
         (remove them first), Bluetooth identities (unclaim them) or a linked
-        Bluetooth scanner (unlink it). ``KeyError`` for an unknown device.
+        Bluetooth scanner (unlink it). ``NotFound`` for an unknown device.
 
         If the device is seen again afterwards it comes back as a new device
         (``trust='new'``), not as the one forgotten. Undo then raises
@@ -1339,17 +1340,17 @@ class Service:
         if self.conn.execute(
             "SELECT 1 FROM link WHERE a_device_id = ? OR b_device_id = ?", (device_id, device_id)
         ).fetchone():
-            raise ValueError(f"device {device_id} has links; remove them before {verb}")
+            raise Invalid(f"device {device_id} has links; remove them before {verb}")
         if self.conn.execute(
             "SELECT 1 FROM ble_identity WHERE device_id = ?", (device_id,)
         ).fetchone():
-            raise ValueError(
+            raise Invalid(
                 f"device {device_id} has Bluetooth identities; unclaim them before {verb}"
             )
         if self.conn.execute(
             "SELECT 1 FROM ble_scanner WHERE device_id = ?", (device_id,)
         ).fetchone():
-            raise ValueError(
+            raise Invalid(
                 f"device {device_id} is linked to a Bluetooth scanner; unlink it before {verb}"
             )
 
@@ -1365,15 +1366,13 @@ class Service:
         if self.conn.execute(
             "SELECT 1 FROM link WHERE a_device_id = ? OR b_device_id = ?", (source, source)
         ).fetchone():
-            raise ValueError(f"device {source} has links; remove them before claiming")
+            raise Invalid(f"device {source} has links; remove them before claiming")
         if self.conn.execute(
             "SELECT 1 FROM ble_identity WHERE device_id = ?", (source,)
         ).fetchone():
-            raise ValueError(
-                f"device {source} has Bluetooth identities; unclaim them before claiming"
-            )
+            raise Invalid(f"device {source} has Bluetooth identities; unclaim them before claiming")
         if self.conn.execute("SELECT 1 FROM ble_scanner WHERE device_id = ?", (source,)).fetchone():
-            raise ValueError(
+            raise Invalid(
                 f"device {source} is linked to a Bluetooth scanner; unlink it before claiming"
             )
         src = self._device_row(source)
@@ -1398,7 +1397,7 @@ class Service:
             elif tgt[field] != src[field]:
                 conflicts.append(field)
         if conflicts:
-            raise ValueError(
+            raise Invalid(
                 f"claim would discard curated fields on device {source}: {', '.join(conflicts)}"
                 " \u2014 rename or clear them first"
             )
@@ -1465,28 +1464,28 @@ class Service:
         row is logged as a row-level ``field='*'`` creation after the device, so
         undo deletes the identity before the device. A hidden ("Not mine")
         identity is unhidden in the same batch (its ``ble_hidden`` row logged as a
-        row-level deletion), so one undo restores both. Raises ``ValueError`` for a
+        row-level deletion), so one undo restores both. Raises ``Invalid`` for a
         bad actor, a non-canonical identity, a bad target combination or an
-        identity that is already claimed (nothing is written), and ``KeyError``
+        identity that is already claimed (nothing is written), and ``NotFound``
         for an unknown ``device_id``.
         """
         self._check_actor(actor)
         check_canonical(identity)
         if (device_id is None) == (new_name is None):
-            raise ValueError("claim needs exactly one of device_id or new_name")
+            raise Invalid("claim needs exactly one of device_id or new_name")
         if device_id is None:
             new_name, new_type = self._check_new_device(new_name, new_type)
         elif new_type is not None:
-            raise ValueError("new_type is only valid with new_name")
+            raise Invalid("new_type is only valid with new_name")
         elif not isinstance(device_id, int) or isinstance(device_id, bool):
-            raise ValueError(f"device_id must be an int, got {device_id!r}")
+            raise Invalid(f"device_id must be an int, got {device_id!r}")
         with self._write_txn():
             claimed = self.conn.execute(
                 "SELECT id, device_id FROM ble_identity WHERE kind = ? AND value = ?",
                 (identity.kind, identity.value),
             ).fetchone()
             if claimed is not None:
-                raise ValueError(
+                raise Invalid(
                     f"{identity.key()} is already claimed by device {claimed['device_id']}"
                 )
             if device_id is not None:
@@ -1523,7 +1522,7 @@ class Service:
         """Delete a BLE identity; returns the batch id. The device and its sightings stay.
 
         Logged as a row-level deletion holding the full row, so undo re-inserts
-        it with the same id. Raises ``KeyError`` for an unknown identity.
+        it with the same id. Raises ``NotFound`` for an unknown identity.
         """
         self._check_actor(actor)
         with self._write_txn():
@@ -1539,13 +1538,13 @@ class Service:
 
         Stores the salted digest (``match.hidden_digest``) and ``label`` (trimmed, at
         most ``HIDDEN_LABEL_MAX`` characters), never the identity itself, logged as a
-        row-level creation. Raises ``ValueError`` for a bad actor, a non-canonical
+        row-level creation. Raises ``Invalid`` for a bad actor, a non-canonical
         identity, an empty label, a claimed identity or one already hidden.
         """
         self._check_actor(actor)
         check_canonical(identity)
         if not isinstance(label, str) or not label.strip():
-            raise ValueError("label must be a non-empty string")
+            raise Invalid("label must be a non-empty string")
         label = label.strip()[:HIDDEN_LABEL_MAX]
         with self._write_txn():
             claimed = self.conn.execute(
@@ -1553,12 +1552,12 @@ class Service:
                 (identity.kind, identity.value),
             ).fetchone()
             if claimed is not None:
-                raise ValueError(
+                raise Invalid(
                     f"claimed by device {claimed['device_id']}; unclaim it before hiding it"
                 )
             digest = self._digest(identity)
             if self.conn.execute("SELECT 1 FROM ble_hidden WHERE digest = ?", (digest,)).fetchone():
-                raise ValueError("already hidden")
+                raise Invalid("already hidden")
             batch_id = self.begin_batch(actor)
             cur = self.conn.execute(
                 "INSERT INTO ble_hidden(digest, label, hidden_at) VALUES (?, ?, ?)",
@@ -1581,7 +1580,7 @@ class Service:
         """Delete a hidden row so the identity is listed again; returns the batch id.
 
         Logged as a row-level deletion, so undo re-inserts it with the same id.
-        Raises ``KeyError`` for an unknown id.
+        Raises ``NotFound`` for an unknown id.
         """
         self._check_actor(actor)
         with self._write_txn():
@@ -1605,20 +1604,20 @@ class Service:
         """Link a BLE scanner to the atlas device it runs on (None unlinks).
 
         A plain owned field change on ``ble_scanner.device_id``; returns the
-        batch id, or 0 if unchanged. Raises ``KeyError`` for an unknown scanner
+        batch id, or 0 if unchanged. Raises ``NotFound`` for an unknown scanner
         or device.
         """
         self._check_actor(actor)
         if device_id is not None and (
             not isinstance(device_id, int) or isinstance(device_id, bool)
         ):
-            raise ValueError(f"device_id must be an int or None, got {device_id!r}")
+            raise Invalid(f"device_id must be an int or None, got {device_id!r}")
         with self._write_txn():
             row = self.conn.execute(
                 "SELECT device_id FROM ble_scanner WHERE id = ?", (scanner_id,)
             ).fetchone()
             if row is None:
-                raise KeyError(f"no ble_scanner with id {scanner_id}")
+                raise NotFound(f"no ble_scanner with id {scanner_id}")
             if device_id is not None:
                 self._device_row(device_id)
             old = row["device_id"]
@@ -1728,7 +1727,7 @@ class Service:
             or isinstance(older_than_days, bool)
             or older_than_days < 0
         ):
-            raise ValueError(f"older_than_days must be a non-negative int, got {older_than_days!r}")
+            raise Invalid(f"older_than_days must be a non-negative int, got {older_than_days!r}")
 
     def prune_observations(self, older_than_days: int) -> int:
         """Delete observations with ``seen_at`` older than ``older_than_days``; returns the count.
@@ -1749,7 +1748,7 @@ class Service:
         The new batch has ``undoes_batch_id = batch_id`` and logs every inverse
         write as an ordinary change row, so undoing it re-applies the original.
         Values *and* ``field_source`` provenance are restored to what they were
-        before the batch. Raises ``KeyError`` (unknown batch), ``ValueError``
+        before the batch. Raises ``NotFound`` (unknown batch), ``Invalid``
         ("already undone") or ``UndoConflict`` (a later, still-live batch
         touched something this batch changed, or now references an entity it
         created).
@@ -1760,14 +1759,14 @@ class Service:
                 self.conn.execute("SELECT 1 FROM batch WHERE id = ?", (batch_id,)).fetchone()
                 is None
             ):
-                raise KeyError(f"no batch with id {batch_id}")
+                raise NotFound(f"no batch with id {batch_id}")
             if (
                 self.conn.execute(
                     "SELECT 1 FROM batch WHERE undoes_batch_id = ?", (batch_id,)
                 ).fetchone()
                 is not None
             ):
-                raise ValueError("already undone")
+                raise Invalid("already undone")
             rows = [
                 _Change.from_row(r)
                 for r in self.conn.execute(
@@ -2127,7 +2126,7 @@ class Service:
             f"SELECT {ch.field} FROM {ch.entity} WHERE id = ?", (ch.entity_id,)
         ).fetchone()
         if row is None:
-            raise KeyError(f"no {ch.entity} with id {ch.entity_id}")
+            raise NotFound(f"no {ch.entity} with id {ch.entity_id}")
         self._log_change(
             batch_id, ch.entity, ch.entity_id, ch.field, row[0], ch.old, cur_actor, cur_set_at
         )
@@ -2233,7 +2232,7 @@ class Service:
             f"SELECT {', '.join(cols)} FROM {entity} WHERE id = ?", (entity_id,)
         ).fetchone()
         if row is None:
-            raise KeyError(f"no {entity} with id {entity_id}")
+            raise NotFound(f"no {entity} with id {entity_id}")
         return {c: row[c] for c in cols}
 
     def _insert_row(self, entity: str, values: dict[str, Any]) -> int:
@@ -2252,7 +2251,7 @@ class Service:
         Same transaction as the caller. Refuses to silently cascade: a device
         still referenced by links, interfaces, services, BLE identities or a
         linked BLE scanner, or a place still holding devices or a floor/polygon,
-        raises ``ValueError``. (References written by later batches are reported
+        raises ``Invalid``. (References written by later batches are reported
         earlier as ``UndoConflict``; these are references the change log does
         not cover, e.g. discovered data.) A device's ``topology_layout`` and
         ``ble_sighting`` rows are deleted with it.
@@ -2269,7 +2268,7 @@ class Service:
                 if self.conn.execute(
                     f"SELECT 1 FROM {table} WHERE {where}", (entity_id, entity_id)
                 ).fetchone():
-                    raise ValueError(f"cannot delete device {entity_id}: referenced by {table}")
+                    raise Invalid(f"cannot delete device {entity_id}: referenced by {table}")
             # A layout is a preference; callers snapshot it (``_layout``) before deleting.
             self.conn.execute("DELETE FROM topology_layout WHERE device_id = ?", (entity_id,))
             # Sightings are collector data and are not restored by undo (spec section 7).
@@ -2282,12 +2281,12 @@ class Service:
             if self.conn.execute(
                 "SELECT 1 FROM device WHERE place_id = ?", (entity_id,)
             ).fetchone():
-                raise ValueError(f"cannot delete place {entity_id}: devices are assigned to it")
+                raise Invalid(f"cannot delete place {entity_id}: devices are assigned to it")
             if self.conn.execute(
                 "SELECT 1 FROM place WHERE id = ? AND (floor IS NOT NULL OR polygon IS NOT NULL)",
                 (entity_id,),
             ).fetchone():
-                raise ValueError(f"cannot delete place {entity_id}: it has a floor/polygon")
+                raise Invalid(f"cannot delete place {entity_id}: it has a floor/polygon")
         self.conn.execute(f"DELETE FROM {entity} WHERE id = ?", (entity_id,))
         self.conn.execute(
             "DELETE FROM field_source WHERE entity = ? AND entity_id = ?", (entity, entity_id)
@@ -2373,6 +2372,6 @@ class _Change:
             check_aspect(
                 self.old["width"], self.old["height"], self.new["width"], self.new["height"]
             )
-        except ValueError:
+        except Invalid:
             return True
         return False

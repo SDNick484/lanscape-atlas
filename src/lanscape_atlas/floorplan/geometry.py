@@ -6,6 +6,8 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from lanscape_atlas.errors import Invalid
+
 _EPS = 1e-12
 WALL_MAX_POINTS = 500
 # A door's angle is in degrees in aspect-corrected space; one full turn either way.
@@ -16,23 +18,23 @@ DOOR_FLIPS = range(4)
 def parse_polygon(raw: object) -> list[tuple[float, float]]:
     """Validate ``raw`` as a polygon of >= 3 ``[x, y]`` pairs in ``[0, 1]``."""
     if not isinstance(raw, (list, tuple)):
-        raise ValueError("polygon must be a list of [x, y] pairs")
+        raise Invalid("polygon must be a list of [x, y] pairs")
     if len(raw) < 3:
-        raise ValueError("polygon needs at least 3 points")
+        raise Invalid("polygon needs at least 3 points")
     points: list[tuple[float, float]] = []
     for item in raw:
         if not isinstance(item, (list, tuple)) or len(item) != 2:
-            raise ValueError("each polygon point must be an [x, y] pair")
+            raise Invalid("each polygon point must be an [x, y] pair")
         coords: list[float] = []
         for v in item:
             if isinstance(v, bool) or not isinstance(v, (int, float)):
-                raise ValueError("polygon coordinates must be numbers")
+                raise Invalid("polygon coordinates must be numbers")
             try:
                 f = float(v)
             except OverflowError:
-                raise ValueError("polygon coordinates must be finite and in [0, 1]") from None
+                raise Invalid("polygon coordinates must be finite and in [0, 1]") from None
             if not math.isfinite(f) or not 0.0 <= f <= 1.0:
-                raise ValueError("polygon coordinates must be finite and in [0, 1]")
+                raise Invalid("polygon coordinates must be finite and in [0, 1]")
             coords.append(f)
         points.append((coords[0], coords[1]))
     return points
@@ -68,9 +70,9 @@ def point_in_polygon(x: float, y: float, polygon: Sequence[tuple[float, float]])
 def check_aspect(old_w: int, old_h: int, new_w: int, new_h: int) -> None:
     """Raise ValueError unless old and new image aspect ratios match."""
     if min(old_w, old_h, new_w, new_h) <= 0:
-        raise ValueError("image dimensions must be positive")
+        raise Invalid("image dimensions must be positive")
     if not math.isclose(old_w / old_h, new_w / new_h, rel_tol=1e-3):
-        raise ValueError("aspect ratio differs from the existing floor plan image")
+        raise Invalid("aspect ratio differs from the existing floor plan image")
 
 
 def plan_length_mm(dx: float, dy: float, *, width: int, height: int, width_mm: float) -> float:
@@ -81,7 +83,7 @@ def plan_length_mm(dx: float, dy: float, *, width: int, height: int, width_mm: f
     height / width`` deep, so ``dy`` is scaled by that depth (spec §5.1).
     """
     if min(width, height) <= 0 or not math.isfinite(width_mm) or width_mm <= 0:
-        raise ValueError("plan width, height and width_mm must be positive")
+        raise Invalid("plan width, height and width_mm must be positive")
     return math.hypot(dx * width_mm, dy * width_mm * height / width)
 
 
@@ -91,28 +93,28 @@ def plan_length_mm(dx: float, dy: float, *, width: int, height: int, width_mm: f
 def _finite(value: object, what: str) -> float:
     """``value`` as a finite float; bools and non-numbers are refused."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{what} must be a number")
+        raise Invalid(f"{what} must be a number")
     try:
         f = float(value)
     except OverflowError:
-        raise ValueError(f"{what} must be finite") from None
+        raise Invalid(f"{what} must be finite") from None
     if not math.isfinite(f):
-        raise ValueError(f"{what} must be finite")
+        raise Invalid(f"{what} must be finite")
     return f
 
 
 def _unit(value: object, what: str) -> float:
     f = _finite(value, what)
     if not 0.0 <= f <= 1.0:
-        raise ValueError(f"{what} must be in [0, 1]")
+        raise Invalid(f"{what} must be in [0, 1]")
     return f
 
 
 def _keys(raw: object, kind: str, keys: frozenset[str]) -> Mapping[str, Any]:
     if not isinstance(raw, Mapping):
-        raise ValueError(f"{kind} geometry must be an object")
+        raise Invalid(f"{kind} geometry must be an object")
     if set(raw) != keys:
-        raise ValueError(f"{kind} geometry must have exactly the keys {sorted(keys)}")
+        raise Invalid(f"{kind} geometry must have exactly the keys {sorted(keys)}")
     return raw
 
 
@@ -126,24 +128,24 @@ def parse_wall(raw: object) -> dict[str, Any]:
     geo = _keys(raw, "wall", frozenset({"points", "closed"}))
     closed = geo["closed"]
     if not isinstance(closed, bool):
-        raise ValueError("wall closed must be true or false")
+        raise Invalid("wall closed must be true or false")
     pts = geo["points"]
     if not isinstance(pts, list):
-        raise ValueError("wall points must be a list of [x, y] pairs")
+        raise Invalid("wall points must be a list of [x, y] pairs")
     if not 2 <= len(pts) <= WALL_MAX_POINTS:
-        raise ValueError(f"a wall has 2 to {WALL_MAX_POINTS} points")
+        raise Invalid(f"a wall has 2 to {WALL_MAX_POINTS} points")
     points: list[list[float]] = []
     for item in pts:
         if not isinstance(item, list) or len(item) != 2:
-            raise ValueError("each wall point must be an [x, y] pair")
+            raise Invalid("each wall point must be an [x, y] pair")
         points.append([_unit(item[0], "wall coordinates"), _unit(item[1], "wall coordinates")])
     if closed and len(points) < 3:
-        raise ValueError("a closed wall needs at least 3 points")
+        raise Invalid("a closed wall needs at least 3 points")
     pairs = list(zip(points[:-1], points[1:], strict=True))
     if closed:
         pairs.append((points[-1], points[0]))
     if any(a == b for a, b in pairs):
-        raise ValueError("two consecutive wall points are the same point")
+        raise Invalid("two consecutive wall points are the same point")
     return {"points": points, "closed": closed}
 
 
@@ -159,13 +161,13 @@ def parse_door(raw: object) -> dict[str, Any]:
     geo = _keys(raw, "door", frozenset({"x", "y", "angle", "width", "flip"}))
     angle = _finite(geo["angle"], "door angle")
     if abs(angle) > DOOR_MAX_ANGLE:
-        raise ValueError("door angle must be between -360 and 360 degrees")
+        raise Invalid("door angle must be between -360 and 360 degrees")
     width = _finite(geo["width"], "door width")
     if not 0.0 < width <= 1.0:
-        raise ValueError("door width must be above 0 and at most 1 (the plan's width)")
+        raise Invalid("door width must be above 0 and at most 1 (the plan's width)")
     flip = geo["flip"]
     if isinstance(flip, bool) or not isinstance(flip, int) or flip not in DOOR_FLIPS:
-        raise ValueError("door flip must be 0, 1, 2 or 3")
+        raise Invalid("door flip must be 0, 1, 2 or 3")
     return {
         "x": _unit(geo["x"], "door x"),
         "y": _unit(geo["y"], "door y"),
@@ -195,17 +197,17 @@ def parse_furniture(raw: object) -> dict[str, Any]:
     two consecutive points (including last and first) may be the same.
     """
     if not isinstance(raw, Mapping) or len(raw) != 1 or not set(raw) <= {"rect", "points"}:
-        raise ValueError("furniture geometry must be an object with exactly one of rect or points")
+        raise Invalid("furniture geometry must be an object with exactly one of rect or points")
     if "rect" in raw:
         rect = _keys(raw["rect"], "furniture rect", frozenset({"cx", "cy", "w", "h", "angle"}))
         angle = _finite(rect["angle"], "furniture angle")
         if abs(angle) > DOOR_MAX_ANGLE:
-            raise ValueError("furniture angle must be between -360 and 360 degrees")
+            raise Invalid("furniture angle must be between -360 and 360 degrees")
         size: dict[str, float] = {}
         for key in ("w", "h"):
             v = _finite(rect[key], f"furniture {key}")
             if v <= 0.0:
-                raise ValueError(f"furniture {key} must be above 0")
+                raise Invalid(f"furniture {key} must be above 0")
             size[key] = v
         return {
             "rect": {
@@ -218,18 +220,18 @@ def parse_furniture(raw: object) -> dict[str, Any]:
         }
     pts = raw["points"]
     if not isinstance(pts, list):
-        raise ValueError("furniture points must be a list of [x, y] pairs")
+        raise Invalid("furniture points must be a list of [x, y] pairs")
     if not 3 <= len(pts) <= WALL_MAX_POINTS:
-        raise ValueError(f"a furniture outline has 3 to {WALL_MAX_POINTS} points")
+        raise Invalid(f"a furniture outline has 3 to {WALL_MAX_POINTS} points")
     points: list[list[float]] = []
     for item in pts:
         if not isinstance(item, list) or len(item) != 2:
-            raise ValueError("each furniture point must be an [x, y] pair")
+            raise Invalid("each furniture point must be an [x, y] pair")
         points.append(
             [_unit(item[0], "furniture coordinates"), _unit(item[1], "furniture coordinates")]
         )
     if any(a == b for a, b in zip(points, points[1:] + points[:1], strict=True)):
-        raise ValueError("two consecutive furniture points are the same point")
+        raise Invalid("two consecutive furniture points are the same point")
     return {"points": points}
 
 
@@ -242,7 +244,7 @@ def parse_label(raw: object) -> dict[str, Any]:
     geo = _keys(raw, "label", frozenset({"x", "y", "size"}))
     size = _finite(geo["size"], "label size")
     if not 0.0 < size <= LABEL_MAX_SIZE:
-        raise ValueError("label size must be above 0 and at most 1 (the plan's width)")
+        raise Invalid("label size must be above 0 and at most 1 (the plan's width)")
     return {"x": _unit(geo["x"], "label x"), "y": _unit(geo["y"], "label y"), "size": size}
 
 
@@ -275,10 +277,10 @@ def check_furniture_fits(geometry: Mapping[str, Any], *, width: int, height: int
     if rect is None:
         return
     if min(width, height) <= 0:
-        raise ValueError("plan width and height must be positive")
+        raise Invalid("plan width and height must be positive")
     for x, y in rect_corners(rect, aspect=height / width):
         if not (-FIT_TOL <= x <= 1 + FIT_TOL and -FIT_TOL <= y <= 1 + FIT_TOL):
-            raise ValueError("a furniture rectangle must stay on the plan: a corner is outside it")
+            raise Invalid("a furniture rectangle must stay on the plan: a corner is outside it")
 
 
 def _segments_cross(
@@ -324,7 +326,7 @@ def polygon_area_mm2(
     cross itself has no meaningful area, so it gets ``None`` (the page shows none).
     """
     if min(width, height) <= 0 or not math.isfinite(width_mm) or width_mm <= 0:
-        raise ValueError("plan width, height and width_mm must be positive")
+        raise Invalid("plan width, height and width_mm must be positive")
     if len(points) < 3 or not polygon_is_simple(points):
         return None
     aspect = height / width

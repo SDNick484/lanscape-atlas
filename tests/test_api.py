@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -18,6 +19,7 @@ from fastapi.testclient import TestClient
 from conftest import FixedClock
 from lanscape_atlas.config import Settings
 from lanscape_atlas.observation import Observation
+from lanscape_atlas.service import queries as q
 from lanscape_atlas.web.app import create_app
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fake_house.json"
@@ -866,3 +868,39 @@ def test_body_limit_does_not_apply_to_the_plan_upload(client: TestClient) -> Non
         follow_redirects=False,
     )
     assert r.status_code != 413
+
+
+# ----------------------------------------------------- domain errors versus bugs
+
+
+def test_known_not_found_and_invalid_keep_status_and_message(client: TestClient) -> None:
+    r = client.get("/api/v1/devices/999999")
+    assert r.status_code == 404 and r.json() == {"detail": "no device with id 999999"}
+    d = _device_with_ip(client)
+    r = client.patch(f"/api/v1/devices/{d['id']}", json={"fields": {"trust": "maybe"}})
+    assert r.status_code == 422 and "trust must be one of" in r.json()["detail"]
+    assert client.get("/api/v1/devices/9223372036854775808").status_code == 422
+
+
+@pytest.mark.parametrize("exc", [KeyError("secret_column"), ValueError("secret_column")])
+def test_bare_key_and_value_errors_are_logged_500s(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    exc: Exception,
+) -> None:
+    """A bug (row["missing"], int("x")) is not the client's fault: logged 500, generic text."""
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise exc
+
+    monkeypatch.setattr(q, "get_device", boom)
+    with caplog.at_level(logging.ERROR, logger="lanscape_atlas.errors"):
+        r = client.get("/api/v1/devices/1")
+    assert r.status_code == 500
+    assert r.json() == {"detail": "internal error"}
+    assert "secret_column" not in r.text
+    records = [rec for rec in caplog.records if rec.name == "lanscape_atlas.errors"]
+    assert len(records) == 1
+    assert records[0].exc_info is not None and records[0].exc_info[1] is exc
+    assert "GET /api/v1/devices/1" in records[0].getMessage()

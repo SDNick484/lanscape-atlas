@@ -2,7 +2,7 @@
 
 Writes go through ``Service`` with ``actor="user"``. Bodies are strict (unknown
 fields rejected, ids not coerced). Errors are mapped by the app-level handlers in
-``app.py`` (KeyError 404, ValueError 422, UndoConflict 409).
+``app.py`` (NotFound 404, Invalid 422, UndoConflict 409).
 
 ``GET /ble/candidates``, ``POST /ble/claim`` and ``POST /ble/hide`` are ``async def``:
 the aggregator is not thread-safe and is only touched on the event loop; their DB work
@@ -27,6 +27,7 @@ from lanscape_atlas.bluetooth.aggregator import Candidate, hide_label, visible_c
 from lanscape_atlas.bluetooth.match import Identity
 from lanscape_atlas.bluetooth.runtime import BluetoothRuntime
 from lanscape_atlas.clock import iso
+from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.service import Service
 from lanscape_atlas.service import ble_queries as bq
 
@@ -93,23 +94,23 @@ def where(last: bq.LastHeard) -> str:
 
 
 def require_candidate(runtime: BluetoothRuntime | None, key: str) -> Identity:
-    """The parsed identity if it is a current candidate (hidden or not); else ``ValueError``."""
+    """The parsed identity if it is a current candidate (hidden or not); else ``Invalid``."""
     identity = Identity.parse(key)
     if runtime is None or not any(c.identity == identity for c in runtime.aggregator.candidates()):
-        raise ValueError("no such candidate")
+        raise Invalid("no such candidate")
     return identity
 
 
 def current_candidate(runtime: BluetoothRuntime | None, key: str) -> Candidate:
-    """The current candidate (hidden or not) for ``key``; ``KeyError`` (404) if none.
+    """The current candidate (hidden or not) for ``key``; ``NotFound`` (404) if none.
 
-    A malformed key raises ``ValueError`` (422). Call on the event loop.
+    A malformed key raises ``Invalid`` (422). Call on the event loop.
     """
     identity = Identity.parse(key)
     for c in [] if runtime is None else runtime.aggregator.candidates():
         if c.identity == identity:
             return c
-    raise KeyError("no such candidate")
+    raise NotFound("no such candidate")
 
 
 async def hide_candidate(
@@ -148,7 +149,7 @@ class ClaimBody(BaseModel):
     @model_validator(mode="after")
     def _one_target(self) -> ClaimBody:
         if (self.device_id is None) == (self.new is None):
-            raise ValueError("give exactly one of device_id or new")
+            raise Invalid("give exactly one of device_id or new")
         return self
 
 

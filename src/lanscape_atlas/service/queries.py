@@ -17,6 +17,7 @@ from typing import Any
 
 from lanscape_atlas.bluetooth.aggregator import BLE_MINUTE_FMT
 from lanscape_atlas.clock import iso
+from lanscape_atlas.errors import NotFound
 from lanscape_atlas.netutil import normalize_mac, valid_ipv4
 
 # Interface kinds whose address is a MAC. "unknown" is a MAC seen without a link
@@ -254,7 +255,7 @@ def get_device(
 ) -> DeviceView:
     found = _summaries(conn, "WHERE d.id = ?", (device_id,), window_min=window_min)
     if not found:
-        raise KeyError(f"no device with id {device_id}")
+        raise NotFound(f"no device with id {device_id}")
     s = found[0]
     d = conn.execute(
         "SELECT owner, notes, scan_policy FROM device WHERE id = ?", (device_id,)

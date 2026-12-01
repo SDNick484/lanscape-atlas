@@ -856,6 +856,16 @@ instead of skipping; the CI browser job sets it.
 `lanscape-atlas ingest-file tests/fixtures/fake_house.json` loads the fake-house
 dataset for local UI work.
 
+### Errors
+
+The service layer raises `NotFound` (an unknown id, 404) and `Invalid` (a refused input,
+422) from `lanscape_atlas.errors`; they subclass `KeyError` and `ValueError`. The web app,
+the pages and the MCP server answer only those two (and an integer too large for sqlite)
+with the exception's own message, through the one `classify` function in that module. A bare
+`KeyError` or `ValueError` is a bug: it is logged with its traceback and the client gets a
+generic 500 (`internal error`), never the internal text. New routes and MCP tools raise
+`NotFound` and `Invalid` and add nothing of their own.
+
 ## Privacy rules for contributors
 
 This repository is public; real network data must never enter it. Fixtures, docs and

@@ -22,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
 
 from lanscape_atlas.bluetooth.aggregator import visible_candidates
+from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.service import Service
 from lanscape_atlas.service import ble_queries as bq
 from lanscape_atlas.service import queries as q
@@ -198,18 +199,18 @@ def _hidden_label(svc: Service, hidden_id: int) -> str | None:
 
 
 def _claim_args(form: FormData) -> tuple[int | None, str | None, str | None]:
-    """``(device_id, new_name, new_type)`` from the claim form; ``ValueError`` if unusable."""
+    """``(device_id, new_name, new_type)`` from the claim form; ``Invalid`` if unusable."""
     raw = (_text(form, "device_id") or "").strip()
     name = _clean(_text(form, "new_name"))
     kind = _clean(_text(form, "new_type"))
     if raw and name:
-        raise ValueError("Choose an existing device or give a new name, not both.")
+        raise Invalid("Choose an existing device or give a new name, not both.")
     if raw:
         if not raw.isdigit() or not 1 <= int(raw) <= MAX_ID:
-            raise ValueError("Choose a device to attach to.")
+            raise Invalid("Choose a device to attach to.")
         return int(raw), None, None
     if not name or not kind:
-        raise ValueError("Choose an existing device, or give a name and a type for a new one.")
+        raise Invalid("Choose an existing device, or give a name and a type for a new one.")
     return None, name, kind
 
 
@@ -221,17 +222,17 @@ async def find_claim(request: Request, form: Form) -> Response:
         device_id, new_name, new_type = _claim_args(form)
         key = (_text(form, "identity") or "").strip()
         if not key:
-            raise ValueError(PICK_MESSAGE)
+            raise Invalid(PICK_MESSAGE)
         try:
             identity = require_candidate(runtime, key)
-        except ValueError:
-            raise ValueError(STALE_MESSAGE) from None
+        except Invalid:
+            raise Invalid(STALE_MESSAGE) from None
         claimed, _ = await run_in_threadpool(
             lambda: svc.claim_ble(
                 ACTOR, identity, device_id=device_id, new_name=new_name, new_type=new_type
             )
         )
-    except ValueError as e:
+    except Invalid as e:
         # Re-render the view the form came from, so a weak candidate stays listed.
         weak = (_text(form, "weak") or "") == "1"
         ctx = await _context(request, None, full=True, weak=weak)
@@ -246,12 +247,12 @@ async def find_hide(request: Request, form: Form) -> Response:
     try:
         key = (_text(form, "identity") or "").strip()
         if not key:
-            raise ValueError(HIDE_PICK_MESSAGE)
+            raise Invalid(HIDE_PICK_MESSAGE)
         try:
             done = await hide_candidate(_service(request), request.app.state.bluetooth, ACTOR, key)
-        except KeyError:
-            raise ValueError(STALE_HIDE_MESSAGE) from None
-    except ValueError as e:
+        except NotFound:
+            raise Invalid(STALE_HIDE_MESSAGE) from None
+    except Invalid as e:
         ctx = await _context(request, None, full=True, weak=weak)
         return _find_page(request, ctx, ("error", _message(e)), 422)
     return _redirect(request, ("/find?weak=1&" if weak else "/find?") + f"hidden={done['id']}")
@@ -263,6 +264,6 @@ def unclaim(request: Request, device_id: PathId, identity_id: PathId, form: Form
     with svc.lock:
         owned = {i["id"] for i in bq.identities(svc.conn, device_id)}
     if identity_id not in owned:
-        raise KeyError(f"device {device_id} has no Bluetooth identity {identity_id}")
+        raise NotFound(f"device {device_id} has no Bluetooth identity {identity_id}")
     svc.unclaim_ble(ACTOR, identity_id)
     return _redirect(request, f"/devices/{device_id}")

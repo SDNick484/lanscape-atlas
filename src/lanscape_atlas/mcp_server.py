@@ -9,7 +9,7 @@ with the streamable HTTP transport; auth is the app's bearer-token middleware.
   as Claude's changes and can be undone.
 - Expected failures come back as tool errors (``isError``) with a plain message:
   ``"device 42 not found"``, ``"undo conflict with batches [17, 19]"``,
-  ``"scan refused: scan_policy=never"`` or a ``ValueError``'s own text. Anything
+  ``"scan refused: scan_policy=never"`` or an ``Invalid``'s own text. Anything
   else is left to the SDK, which reports only ``Error executing tool <name>``.
 - Outputs are built from ``service.queries`` dataclasses only; settings (router
   password, API token) are never read here.
@@ -31,6 +31,7 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import ValidationError
 
 from lanscape_atlas.collectors.nmap import ScanRefused
+from lanscape_atlas.errors import Invalid, classify, message_of, unexpected
 from lanscape_atlas.service import Service, StaleShapes, StaleWrite, UndoConflict, queries
 from lanscape_atlas.service import ble_queries as bq
 from lanscape_atlas.web.ble_api import (
@@ -99,26 +100,26 @@ def error_message(exc: BaseException) -> str | None:
             "call get_floor_plan and retry with the new last_batch values"
         )
     if isinstance(exc, ScanRefused):
-        return f"scan refused: {_arg(exc, 'refused')}"
-    if isinstance(exc, KeyError):
-        msg = _arg(exc, "not found")
-        m = _NO_ENTITY.match(msg)
-        return f"{m[1]} {m[2]} not found" if m else msg
-    if isinstance(exc, OverflowError):
-        # e.g. an id beyond sqlite's INTEGER range.
-        return "integer out of range"
-    if isinstance(exc, ValueError):
-        return _arg(exc, "invalid request")
-    return None
-
-
-def _arg(exc: BaseException, default: str) -> str:
-    # str(KeyError("x")) is "'x'"; use the bare argument instead.
-    return str(exc.args[0]) if exc.args else default
+        return f"scan refused: {message_of(exc, 'refused')}"
+    # NotFound, Invalid and OverflowError (an id beyond sqlite's INTEGER range): the shared
+    # mapping in lanscape_atlas.errors. A bare KeyError or ValueError is a bug, not listed.
+    known = classify(exc)
+    if known is None:
+        return None
+    if known.status == 404:
+        m = _NO_ENTITY.match(known.message)
+        return f"{m[1]} {m[2]} not found" if m else known.message
+    return known.message
 
 
 def _tool_error(msg: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=msg)], is_error=True)
+
+
+def _log_unexpected(exc: Exception, fn: Callable[..., Any]) -> None:
+    # A bare KeyError or ValueError lands here too: it is a bug, so log it with its
+    # traceback. The SDK then answers with its generic "Error executing tool" text.
+    unexpected(exc, f"MCP tool {fn.__name__}")
 
 
 def _plain_errors[F: Callable[..., Any]](fn: F) -> F:
@@ -138,6 +139,7 @@ def _plain_errors[F: Callable[..., Any]](fn: F) -> F:
             except Exception as exc:
                 msg = error_message(exc)
                 if msg is None:
+                    _log_unexpected(exc, fn)
                     raise
                 return _tool_error(msg)
 
@@ -150,6 +152,7 @@ def _plain_errors[F: Callable[..., Any]](fn: F) -> F:
         except Exception as exc:
             msg = error_message(exc)
             if msg is None:
+                _log_unexpected(exc, fn)
                 raise
             return _tool_error(msg)
 
@@ -381,7 +384,7 @@ def build_mcp(
         except ValidationError as exc:
             first = exc.errors()[0]
             where = ".".join(str(part) for part in first["loc"])
-            raise ValueError(f"invalid placements: {where}: {first['msg']}") from None
+            raise Invalid(f"invalid placements: {where}: {first['msg']}") from None
         # Service.place_devices takes service.lock itself.
         return {"batch_id": apply_placements(service, ACTOR, body)}
 

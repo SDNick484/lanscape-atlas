@@ -22,6 +22,7 @@ from typing import Annotated, Any
 
 from pydantic import BaseModel, Field, FiniteFloat
 
+from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.service import Service
 from lanscape_atlas.service.service import LINK_DETAIL_MAX, SHORT_TEXT_MAX
 
@@ -176,12 +177,12 @@ def save_layout(svc: Service, positions: Mapping[int, tuple[float, float]]) -> i
     """Upsert saved node positions in one transaction; returns how many were written.
 
     A layout preference, so not logged as a change. Non-finite coordinates raise
-    ``ValueError`` (422) and an unknown device id raises ``KeyError`` (404); either
+    ``Invalid`` (422) and an unknown device id raises ``NotFound`` (404); either
     way nothing is written.
     """
     for device_id, (x, y) in positions.items():
         if not (math.isfinite(x) and math.isfinite(y)):
-            raise ValueError(f"position for device {device_id} must be finite numbers")
+            raise Invalid(f"position for device {device_id} must be finite numbers")
     conn = svc.conn
     with svc.lock:
         conn.execute("BEGIN IMMEDIATE")
@@ -191,7 +192,7 @@ def save_layout(svc: Service, positions: Mapping[int, tuple[float, float]]) -> i
                     conn.execute("SELECT 1 FROM device WHERE id = ?", (device_id,)).fetchone()
                     is None
                 ):
-                    raise KeyError(f"no device with id {device_id}")
+                    raise NotFound(f"no device with id {device_id}")
                 conn.execute(
                     "INSERT INTO topology_layout(device_id, x, y) VALUES (?, ?, ?)"
                     " ON CONFLICT(device_id) DO UPDATE SET x = excluded.x, y = excluded.y",
