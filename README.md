@@ -25,7 +25,12 @@ ranges, not a real network.
   user > claude > collector.
 - **Inbox** for never-seen devices and unclaimed random-MAC interfaces, with quick
   actions to name, type, claim, mark known/unwanted, or forget a device (see
-  [Forgetting a device](#forgetting-a-device)). `GET /api/v1/inbox` lists the same devices.
+  [Forgetting a device](#forgetting-a-device)). Tick several devices (or *Select all*) and
+  use *Mark known* or *Mark unwanted* to act on them at once: up to 500 per click, one
+  History entry, one Undo. A claim finds its target device with a search field (name,
+  IPv4 or MAC, ranked as in the Topology search) instead of a long list. Both work without
+  JavaScript: *Select all* is then a link, and the search shows the matches as buttons.
+  `GET /api/v1/inbox` lists the same devices.
 - **Topology** view: router, mesh nodes, switches, devices. Discovered links are
   dashed, manual links solid; drag to arrange, add placeholders for unmanaged switches.
   See [Topology](#topology) below.

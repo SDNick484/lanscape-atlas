@@ -416,3 +416,58 @@ def test_link_detail_bounds(svc, make_device):
     svc.add_link("user", a, b, "wifi", "  ")
     row = svc.conn.execute("select detail from link where kind='wifi'").fetchone()
     assert row[0] is None
+
+
+def test_set_trust_many_is_one_batch(svc, make_device, events):
+    a, b, c = make_device(), make_device(), make_device(trust="known")
+    events.recorded.clear()
+
+    batch = svc.set_trust("user", [a, b, c, a], "known")  # c already known, a repeated
+
+    assert batch > 0
+    rows = [(r[2], r[3], r[4], r[5]) for r in _changes(svc, batch)]
+    assert rows == [(a, "trust", '"new"', '"known"'), (b, "trust", '"new"', '"known"')]
+    assert svc.conn.execute("select count(*) from batch").fetchone()[0] == 1
+    assert [r[0] for r in svc.conn.execute("select trust from device order by id")] == ["known"] * 3
+    assert _source(svc, a, "trust")[0] == "user"
+    assert _source(svc, c, "trust") is None  # untouched: nothing logged for it
+    assert [(e.name, e.payload) for e in events.recorded] == [
+        (EVENT_CHANGE_APPLIED, {"batch_id": batch, "actor": "user"})
+    ]
+
+
+def test_set_trust_many_unwanted_and_noop(svc, make_device, events):
+    a, b = make_device(), make_device()
+    batch = svc.set_trust("claude", [a, b], "unwanted")
+    assert {r[0] for r in svc.conn.execute("select trust from device")} == {"unwanted"}
+    assert _source(svc, b, "trust")[0] == "claude"
+    events.recorded.clear()
+    assert svc.set_trust("user", [a, b], "unwanted") == 0  # nothing to change: no batch
+    assert svc.conn.execute("select count(*) from batch").fetchone()[0] == 1
+    assert batch > 0 and events.recorded == []
+
+
+def test_set_trust_many_refusals_write_nothing(svc, make_device, events):
+    from lanscape_atlas.errors import Invalid, NotFound
+    from lanscape_atlas.service.core import BULK_TRUST_MAX
+
+    a = make_device()
+    events.recorded.clear()
+    with pytest.raises(NotFound, match="no device with id 9999"):
+        svc.set_trust("user", [a, 9999], "known")  # the unknown id comes last
+    with pytest.raises(Invalid, match="trust must be one of"):
+        svc.set_trust("user", [a], "trusted")
+    with pytest.raises(Invalid, match="at least one device"):
+        svc.set_trust("user", [], "known")
+    with pytest.raises(Invalid, match="must be integers"):
+        svc.set_trust("user", [a, "2"], "known")  # type: ignore[list-item]
+    with pytest.raises(Invalid, match="must be integers"):
+        svc.set_trust("user", [True], "known")
+    with pytest.raises(Invalid, match="actor must be one of"):
+        svc.set_trust("nobody", [a], "known")
+    with pytest.raises(Invalid, match=f"at most {BULK_TRUST_MAX}"):
+        svc.set_trust("user", list(range(1, BULK_TRUST_MAX + 2)), "known")
+    assert svc.conn.execute("select trust from device").fetchone()[0] == "new"
+    assert svc.conn.execute("select count(*) from batch").fetchone()[0] == 0
+    assert events.recorded == []
+    assert not svc.conn.in_transaction
