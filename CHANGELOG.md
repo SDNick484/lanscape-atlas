@@ -60,6 +60,13 @@ Everything on `main` so far, by build phase.
 - Expiry of never-curated devices, closed leases and stale services; change history pruned
   by `history_retention_days`; observations kept three days by default.
 - Ingest run counts (created, updated, unattached, dropped) on the Status page.
+- MCP and API parity: topology, links, rooms, Bluetooth and collector status tools; room
+  rename, inbox and search routes.
+- Presence grace follows the slowest presence collector, and no device is marked offline
+  at startup before every collector has run once.
+- A smaller observation table: the dedup index is over a 16-byte payload digest.
+- Internal: the service, the web pages and the floor plan scripts are split into modules,
+  with one copy of the shared web helpers, geometry and search code.
 
 ### Fixed since phase 3
 
@@ -69,3 +76,6 @@ Everything on `main` so far, by build phase.
 - The OUI vendor table reloads when `oui.csv` changes.
 - Installer: a failed upgrade no longer leaves the service stopped, and it never follows
   links in the service user's data directory.
+- Installer: the smoke test reads the paged `/api/v1/devices` response.
+- Internal errors are logged and answered with a generic 500 instead of a 404 or 422 that
+  echoed an internal key.
