@@ -40,6 +40,9 @@ ranges, not a real network.
   set its scale, draw rooms, place devices. See below.
 - **Bluetooth Find** (Phase 3): where was my remote or phone last heard, by room, from
   ESP32 Bluetooth proxies through Home Assistant. See below.
+- **Notifications** to a webhook or an ntfy topic when a never-seen device joins, and
+  optionally when chosen devices go offline or come back. See
+  [Notifications](#notifications).
 
 ## Forgetting a device
 
@@ -479,6 +482,52 @@ repository.
 - Devices that rotate their address (iPhones, AirPods and most modern phones and earbuds)
   cannot be matched and are not findable.
 
+## Notifications
+
+Atlas can tell you when a device it has never seen joins the network, and, for devices
+you choose, when one goes offline or comes back. It posts to one target, set in the
+`[notify]` table:
+
+- `kind = "webhook"`: a JSON `POST` to `url` with `event` (`new_device`, `online` or
+  `offline`), `at` (UTC), `title`, `message`, and `device` (`id`, `name`, `type`,
+  `vendor`, `ipv4`, `macs`, `online`, `trust`).
+- `kind = "ntfy"`: `url` is the topic URL, e.g. `https://ntfy.example.com/atlas`. Atlas
+  publishes JSON to the server root with the topic, a title, and the message, so device
+  names with any characters arrive intact.
+
+```toml
+[notify]
+url = "https://ntfy.example.com/atlas"
+kind = "ntfy"
+quiet_hours = "22:00-07:00"
+```
+
+What is sent, and when:
+
+- A new device is announced once. Devices with a randomised MAC (phones that rotate their
+  address) are skipped unless `random_macs = true`, or every rotation would notify.
+- An online or offline change is sent only after it has held for `hold_min` minutes. A
+  device that drops off and comes back within that time sends nothing.
+- Nothing is sent for a restart. Changes seen while atlas starts (the startup hold on the
+  offline sweep, plus `hold_min`, at least 2 minutes) are taken as the starting state, so
+  a device that left or came back while atlas was down is not announced. On the very first
+  start, the devices the first scans find are the inventory, not news.
+- Inside `quiet_hours` (local time; the window may span midnight) nothing is sent and the
+  Status page counts what was held back. New devices still land in the Inbox.
+
+Delivery never holds up scanning: notifications wait in a queue of 100. Each one is tried
+up to 5 times, with a growing pause, after a network error, a timeout, `408`, `429`, or a
+`5xx`; any other answer is final. Redirects are not followed. When the queue is full the
+oldest waiting notification is dropped and counted, with a warning in the log at most once
+a minute. The Status page shows sent, failed, dropped, and quiet-hours counts since the last
+start, the last success, and the last error. Notifications waiting at shutdown are not sent.
+
+`url` must be `http://` or `https://`, with no user or password in it and no `#fragment`.
+Put a token in `secret` (or `LANSCAPE_NOTIFY_SECRET`): it is sent as
+`Authorization: Bearer <secret>` and never logged. Logs and the Status page name the target
+by scheme and host only, because an ntfy topic name works like a password on a public
+server.
+
 ## Requirements
 
 - Python 3.12 or newer, `arp-scan` and `nmap`.
@@ -752,6 +801,20 @@ disable it.
 | `username` | `admin` | Router login |
 | `password` | empty | Router password |
 | `use_ssl` | `true` | Use HTTPS to the router |
+
+`[notify]` turns on [notifications](#notifications); leave `url` empty or remove the
+table to turn them off.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | none | Webhook URL, or the ntfy topic URL |
+| `kind` | `webhook` | `webhook` (JSON POST) or `ntfy` |
+| `secret` | empty | Sent as `Authorization: Bearer`; or `LANSCAPE_NOTIFY_SECRET` |
+| `events` | all three | Which of `new_device`, `online`, `offline` to send |
+| `random_macs` | `false` | Also announce new devices with a randomised MAC |
+| `hold_min` | `5` | Minutes an online or offline change must hold before it is sent (0 to 1440) |
+| `quiet_hours` | none | Local `"HH:MM-HH:MM"` window in which nothing is sent |
+| `timeout_s` | `10` | Seconds per delivery attempt (above 0, at most 120) |
 
 Each collector has its own table, `[collectors.<name>]`, with `enabled`,
 `timeout_s`, and either `interval_s` or (for `nmap_light`) a `cron` expression.
@@ -1063,7 +1126,7 @@ Neither tool detects bare 12-hex-digit MACs without separators (for example
 |---|---|
 | 2 (done) | Floor plan: upload an image or SVG, draw rooms, drag devices onto them |
 | 3 (done) | Bluetooth "Find" via Home Assistant and ESP32/ESPHome Bluetooth proxies, with rough room location |
-| 4 | MQTT / Home Assistant publishing and new-device notifications |
+| 4 | MQTT / Home Assistant publishing; new-device and online/offline notifications (done) |
 | 5 | Z-Wave devices via Hubitat or Home Assistant |
 
 ## License

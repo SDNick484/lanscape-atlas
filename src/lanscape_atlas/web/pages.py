@@ -754,6 +754,7 @@ def status_page(
         for s in scanners
     ]
     msg = UNHIDDEN_FLASH if unhidden == "1" else SCANNER_FLASH.get(scanner or "")
+    notifier = getattr(request.app.state, "notifier", None)
     return render(
         request,
         "status.html",
@@ -763,6 +764,7 @@ def status_page(
             "counts": counts,
             "scanners": rows,
             "hidden": hidden,
+            "notify": notifier.health() if notifier is not None else None,
             "flash": ("ok", msg) if msg else None,
         },
     )

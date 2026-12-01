@@ -58,6 +58,20 @@ retention_days = 14
 snapshot_s = 30
 candidate_min_rssi = -80
 
+# Optional: notifications for new devices, and for devices that go offline or come back
+# (only devices with "Online/offline alerts" turned on). Uncomment and set url to enable.
+# kind is "webhook" (a JSON POST to url) or "ntfy" (url is the topic URL). Redirects are
+# not followed. secret is sent as "Authorization: Bearer <secret>" and never logged.
+# [notify]
+# url = "https://ntfy.example.com/atlas"
+# kind = "ntfy"                                  # or "webhook"
+# secret = ""                                    # or LANSCAPE_NOTIFY_SECRET
+# events = ["new_device", "online", "offline"]   # which to send
+# random_macs = false        # also announce new devices with a randomised MAC
+# hold_min = 5               # an online/offline change must hold this long (minutes)
+# quiet_hours = "22:00-07:00"                    # local time; nothing is sent inside it
+# timeout_s = 10
+
 [collectors.asusrouter]
 enabled = true
 interval_s = 120
