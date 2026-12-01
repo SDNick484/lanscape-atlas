@@ -12,8 +12,8 @@ from lanscape_atlas.store.db import migrate, open_db
 
 def test_fresh_database_reaches_v9(tmp_path):
     conn = open_db(tmp_path / "a.db")
-    assert migrate(conn) == 9
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert migrate(conn) == 10
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     assert conn.execute("SELECT name FROM sqlite_master WHERE name='floor_plan'").fetchone()
     cols = {r[1] for r in conn.execute("PRAGMA table_info(device)")}
     assert "roaming" in cols
@@ -28,16 +28,16 @@ def test_v1_database_upgrades_and_keeps_rows(tmp_path):
         "VALUES('2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')"
     )
     conn.commit()
-    assert migrate(conn) == 9
+    assert migrate(conn) == 10
     row = conn.execute("SELECT roaming FROM device").fetchone()
     assert row[0] == 0
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
 
 
 def test_migrate_is_idempotent_at_v6(tmp_path):
     conn = open_db(tmp_path / "e.db")
-    assert migrate(conn) == 9
-    assert migrate(conn) == 9
+    assert migrate(conn) == 10
+    assert migrate(conn) == 10
     assert conn.execute("SELECT count(*) FROM ble_salt").fetchone()[0] == 1
 
 
@@ -83,8 +83,8 @@ def test_v2_to_v3_keeps_data(tmp_path):
         "VALUES('2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')"
     )
     conn.commit()
-    assert migrate(conn) == 9
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert migrate(conn) == 10
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     assert conn.execute("SELECT name FROM place").fetchall()[0][0] == "Room A"
     assert conn.execute("SELECT count(*) FROM device").fetchone()[0] == 1
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -147,15 +147,15 @@ def test_v3_to_v4_keeps_data_and_creates_one_salt(tmp_path):
         "VALUES(1,'address','00:00:5e:00:53:01','2026-10-01T00:00:00Z')"
     )
     conn.commit()
-    assert migrate(conn) == 9
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert migrate(conn) == 10
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     assert conn.execute("SELECT count(*) FROM device").fetchone()[0] == 1
     assert conn.execute("SELECT value FROM ble_identity").fetchone()[0] == "00:00:5e:00:53:01"
     salts = conn.execute("SELECT id, salt FROM ble_salt").fetchall()
     assert len(salts) == 1 and salts[0][0] == 1
     assert isinstance(salts[0][1], bytes) and len(salts[0][1]) == 32
     assert conn.execute("SELECT count(*) FROM ble_hidden").fetchone()[0] == 0
-    assert migrate(conn) == 9  # idempotent: still one salt
+    assert migrate(conn) == 10  # idempotent: still one salt
     assert conn.execute("SELECT count(*) FROM ble_salt").fetchone()[0] == 1
 
 
@@ -213,7 +213,7 @@ def test_v4_plan_migrates_to_v5_with_values_intact(tmp_path):
         " VALUES ('floor_plan', 1, 'sha256', 'user', '2026-10-01T00:00:00Z')"
     )
     conn.commit()
-    assert migrate(conn) == 9
+    assert migrate(conn) == 10
     row = conn.execute("SELECT * FROM floor_plan").fetchone()
     assert dict(row) == {
         "id": 1,
@@ -231,7 +231,7 @@ def test_v4_plan_migrates_to_v5_with_values_intact(tmp_path):
 
 def test_v4_without_plan_migrates_to_v5(tmp_path):
     conn = _v4_db(tmp_path / "o.db")
-    assert migrate(conn) == 9
+    assert migrate(conn) == 10
     assert conn.execute("SELECT count(*) FROM floor_plan").fetchone()[0] == 0
     cols = {r[1] for r in conn.execute("PRAGMA table_info(floor_plan)")}
     assert {"width_mm", "units"} <= cols
@@ -291,8 +291,8 @@ def test_v5_migrates_to_v6_with_plan_intact(tmp_path):
     conn = _v5_db(tmp_path / "r.db")
     _plan_insert(conn, width_mm=12_000.0, units="metric")
     conn.commit()
-    assert migrate(conn) == 9
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert migrate(conn) == 10
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     assert conn.execute("SELECT width_mm, units FROM floor_plan").fetchone()[:] == (
         12_000.0,
         "metric",
@@ -375,8 +375,8 @@ def test_every_earlier_version_upgrades_to_v8(tmp_path, version):
             "VALUES('2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')"
         )
         conn.commit()
-    assert migrate(conn) == 9
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert migrate(conn) == 10
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     assert HOT_INDEXES[0] in _index_names(conn)
     assert HOT_INDEXES[1] in _index_names(conn)
     assert HOT_INDEXES[2] in _index_names(conn)
@@ -392,7 +392,7 @@ def test_v6_to_v7_keeps_rows(tmp_path):
         "VALUES(1,'2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')"
     )
     conn.commit()
-    assert migrate(conn) == 9
+    assert migrate(conn) == 10
     assert conn.execute("SELECT count(*) FROM device").fetchone()[0] == 1
     assert conn.execute("SELECT name FROM place").fetchone()[0] == "Room A"
 
@@ -492,7 +492,7 @@ def test_v7_to_v8_keeps_rows_and_fills_digest(tmp_path):
     before = conn.execute(
         "SELECT id, source, seen_at, payload, interface_id, attached FROM observation ORDER BY id"
     ).fetchall()
-    assert migrate(conn) == 9
+    assert migrate(conn) == 10
     after = conn.execute(
         "SELECT id, source, seen_at, payload, interface_id, attached FROM observation ORDER BY id"
     ).fetchall()
@@ -594,7 +594,7 @@ def test_v8_to_v9_adds_notify_presence_off(tmp_path):
         "VALUES('2026-10-01T00:00:00Z','2026-10-01T00:00:00Z')"
     )
     conn.commit()
-    assert migrate(conn) == 9
+    assert migrate(conn) == 10
     assert conn.execute("SELECT notify_presence FROM device").fetchone()[0] == 0
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE device SET notify_presence = 2")

@@ -685,3 +685,28 @@ def test_known_domain_errors_keep_status_and_message_on_pages(client: TestClient
     assert r.status_code == 404 and "no device with id 999999" in r.text
     r = _post(client, "/status/scanners/1/link", {"device_id": "x"})
     assert r.status_code == 422 and "device_id must be a number or empty" in r.text
+
+
+def test_status_shows_last_ingest_counts(client: TestClient, db: sqlite3.Connection) -> None:
+    with db:
+        db.execute(
+            "INSERT INTO collector_status(name, last_ok, consecutive_failures, run_at,"
+            " run_created, run_updated, run_unattached, run_dropped)"
+            " VALUES ('arp', '2026-01-01T00:00:00Z', 0, '2026-01-01T00:00:00Z', 4, 5, 6, 7),"
+            " ('mdns', '2026-01-01T00:00:00Z', 0, NULL, NULL, NULL, NULL, NULL)"
+        )
+    r = client.get("/status")
+    assert r.status_code == 200 and _is_html(r)
+    runs = r.text.split('id="collector-runs"', 1)[1].split("</table>", 1)[0]
+    assert "run-arp" in runs and "run-mdns" not in runs
+    arp = runs.split('id="run-arp"', 1)[1].split("</tr>", 1)[0]
+    assert [int(n) for n in re.findall(r'class="num">(\d+)<', arp)] == [4, 5, 6, 7]
+
+
+def test_status_has_no_run_block_before_any_ingest(
+    client: TestClient, db: sqlite3.Connection
+) -> None:
+    with db:
+        db.execute("INSERT INTO collector_status(name, consecutive_failures) VALUES ('arp', 0)")
+    r = client.get("/status")
+    assert r.status_code == 200 and 'id="collector-runs"' not in r.text

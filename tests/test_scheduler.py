@@ -143,6 +143,11 @@ async def test_run_once_success_resets_failures(runner, db, clock) -> None:
         "last_error_at": "2025-12-31T23:00:00Z",
         "consecutive_failures": 0,
         "next_run_at": None,
+        "run_at": iso(clock()),
+        "run_created": 1,
+        "run_updated": 0,
+        "run_unattached": 0,
+        "run_dropped": 0,
     }
     assert db.execute("select count(*) from device").fetchone()[0] == 1
 
@@ -1128,3 +1133,37 @@ async def test_prune_job_expires_for_real_on_a_database(
     assert [r[0] for r in db.execute("select id from device")] == [kept]
     assert stale not in [r[0] for r in db.execute("select id from device")]
     assert db.execute("select count(*) from service").fetchone()[0] == 0
+
+
+# ------------------------------------------------------------- ingest counts
+
+
+async def test_run_once_stores_and_logs_the_run_counts(runner, db, clock, caplog) -> None:
+    caplog.set_level("INFO", logger="lanscape_atlas.scheduler")
+    c = FakeCollector("arp", [obs("arp", MAC, IP)])
+    out = await runner.run_once(c)
+    assert out.result is not None and out.result.created == 1
+    st = status(db, "arp")
+    assert (st["run_at"], st["run_created"], st["run_updated"]) == (iso(clock()), 1, 0)
+    assert (st["run_unattached"], st["run_dropped"]) == (0, 0)
+    assert "collector arp ingested: 1 created, 0 updated, 0 unattached, 0 dropped" in caplog.text
+
+
+async def test_failed_run_keeps_the_last_successful_counts(runner, db, clock) -> None:
+    await runner.run_once(FakeCollector("arp", [obs("arp", MAC, IP)]))
+    await runner.run_once(FakeCollector("arp", exc=OSError("down")))
+    st = status(db, "arp")
+    assert (st["run_created"], st["run_at"]) == (1, iso(clock()))
+    assert st["consecutive_failures"] == 1
+
+
+def test_record_status_ok_keeps_the_counts(runner, db) -> None:
+    """Bluetooth's health row has no ingest run; its success must not erase other counts."""
+    db.execute(
+        "INSERT INTO collector_status(name, run_at, run_created, run_updated, run_unattached,"
+        " run_dropped) VALUES ('arp', '2026-01-01T00:00:00Z', 3, 2, 1, 0)"
+    )
+    db.commit()
+    runner.record_status("arp", None)
+    st = status(db, "arp")
+    assert (st["run_created"], st["run_updated"], st["run_unattached"]) == (3, 2, 1)

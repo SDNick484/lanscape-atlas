@@ -384,3 +384,26 @@ def test_candidate_list_drops_entries_older_than_24h_out_of_order(clock: FixedCl
     assert len(agg.candidates()) == 2
     clock.advance(minutes=2)
     assert [c.identity.value[-1] for c in agg.candidates()] == ["1"]
+
+
+def test_seeded_flush_floor_drops_the_replay_after_restart(clock: FixedClock) -> None:
+    """The stored latest advert of a device is not counted again when HA replays it."""
+    agg = make(clock)
+    claimed(agg, device_id=7)
+    t = clock.now - timedelta(minutes=2)
+    agg.seed_flushed({7: t})
+    agg.add(adv(rssi=-70), t)  # the replay of the advert already in the database
+    agg.add(adv(rssi=-70), t - timedelta(seconds=10))  # older: also not counted
+    assert agg.drain_all() == []
+    agg.add(adv(rssi=-65), t + timedelta(seconds=30))  # strictly newer: counted
+    (row,) = agg.drain_all()
+    assert (row.adverts, row.max_rssi, row.last_at) == (1, -65, t + timedelta(seconds=30))
+
+
+def test_seeded_floor_is_per_device(clock: FixedClock) -> None:
+    agg = make(clock)
+    agg.set_index({Identity("address", ADDR_1): 7, Identity("address", ADDR_2): 8})
+    t = clock.now - timedelta(minutes=2)
+    agg.seed_flushed({7: t})
+    agg.add(adv(address=ADDR_2), t)  # device 8 has nothing stored: counted
+    assert [(r.device_id, r.adverts) for r in agg.drain_all()] == [(8, 1)]

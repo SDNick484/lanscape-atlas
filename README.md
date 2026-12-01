@@ -30,7 +30,7 @@ ranges, not a real network.
   dashed, manual links solid; drag to arrange, add placeholders for unmanaged switches.
   See [Topology](#topology) below.
 - **History** of every change, grouped by batch, with per-batch **Undo**.
-- **Status** page with collector health and counts.
+- **Status** page with collector health and counts, and each collector's ingest counts (created, updated, unattached, dropped) from its last successful run.
 - **HTTP API** under `/api/v1` (OpenAPI via FastAPI) and an **MCP server** at `/mcp`
   in the same process. The API description is at `/docs` (Swagger UI, served from the
   app, no CDN). The spec itself is `/api/openapi.json`, which needs the bearer token
