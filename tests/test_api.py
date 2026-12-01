@@ -1450,3 +1450,236 @@ def test_status_commit_is_null_without_stamp(
         body = c.get("/api/v1/status").json()
     assert body["commit"] is None
     assert body["version"] == __version__
+
+
+# ------------------------------------------------------- /healthz and /metrics
+# Both are outside /api/v1 and have no response model: /healthz is a small fixed JSON
+# object, /metrics is Prometheus text. Neither is in the OpenAPI spec.
+
+
+class _Sched:
+    def __init__(self, running: bool) -> None:
+        self.running = running
+
+
+class _BrokenConn:
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("database is locked")
+
+
+def test_healthz_ok_without_background_work(client: TestClient) -> None:
+    """start_background=False (how tests build the app) has no scheduler by design."""
+    r = client.get("/healthz")
+    assert r.status_code == 200
+    assert r.json() == {"status": "ok", "database": "ok", "scheduler": "disabled"}
+    assert r.headers["cache-control"] == "no-store"
+    assert "default-src 'self'" in r.headers["content-security-policy"]
+
+
+def test_healthz_answers_head(client: TestClient) -> None:
+    r = client.head("/healthz")
+    assert r.status_code == 200 and r.content == b""
+
+
+def test_healthz_ok_when_the_scheduler_runs(app: FastAPI) -> None:
+    with TestClient(app) as c:
+        # The lifespan (start_background=False) leaves no scheduler; stand one in after it.
+        app.state.background = True
+        app.state.scheduler = _Sched(running=True)
+        r = c.get("/healthz")
+    assert r.status_code == 200
+    assert r.json()["scheduler"] == "running"
+
+
+@pytest.mark.parametrize("sched", [None, _Sched(running=False)], ids=["missing", "stopped"])
+def test_healthz_503_when_the_scheduler_is_not_running(app: FastAPI, sched: _Sched | None) -> None:
+    with TestClient(app) as c:
+        app.state.background = True
+        app.state.scheduler = sched
+        r = c.get("/healthz")
+    assert r.status_code == 503
+    assert r.json() == {"status": "unavailable", "database": "ok", "scheduler": "stopped"}
+
+
+def test_healthz_503_when_the_database_errors(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app.state.service, "conn", _BrokenConn())
+    with TestClient(app) as c:
+        r = c.get("/healthz")
+    assert r.status_code == 503
+    assert r.json() == {"status": "unavailable", "database": "unavailable", "scheduler": "disabled"}
+    assert "locked" not in r.text  # no error text, only the state
+
+
+def test_healthz_503_when_the_database_lock_is_stuck(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lanscape_atlas.web import health
+
+    monkeypatch.setattr(health, "DB_LOCK_TIMEOUT_S", 0.05)
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with app.state.service.lock:
+            held.set()
+            release.wait(10)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    try:
+        assert held.wait(5)
+        with TestClient(app) as c:
+            started = time.monotonic()
+            r = c.get("/healthz")
+            assert time.monotonic() - started < 5
+    finally:
+        release.set()
+        t.join()
+    assert r.status_code == 503
+    assert r.json()["database"] == "unavailable"
+
+
+def test_healthz_needs_no_token_but_passes_the_host_check(
+    tmp_path: Path, db: sqlite3.Connection, clock: FixedClock
+) -> None:
+    app = _make_app(tmp_path, db, clock, token=TOKEN)
+    with TestClient(app) as c:
+        assert c.get("/healthz").status_code == 200  # no Authorization header
+        refused = c.get("/healthz", headers={"Host": "evil.example.com"})
+        assert refused.status_code == 421
+        assert "healthz" not in refused.text and "allowed_hosts" in refused.text
+        assert c.get("/healthz", headers={"Host": "localhost:8720"}).status_code == 200
+        assert c.get("/healthz", headers={"Host": "127.0.0.1"}).status_code == 200
+
+
+def test_metrics_values(app: FastAPI, clock: FixedClock, db: sqlite3.Connection) -> None:
+    with db:
+        db.execute("update device set online = 0 where id = (select min(id) from device)")
+    runner = app.state.runner
+    runner.record_status("arp", None)  # last_ok = now
+    clock.advance(seconds=90)
+    runner.record_status("nmap_light", "boom")
+    runner.record_status("nmap_light", "boom again")
+    runner.last_duration_s["arp"] = 1.5
+    clock.advance(seconds=30)
+    with TestClient(app) as c:
+        r = c.get("/metrics")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "text/plain; version=0.0.4; charset=utf-8"
+    assert r.headers["cache-control"] == "no-store"
+    lines = r.text.splitlines()
+    samples = {ln.rsplit(" ", 1)[0]: ln.rsplit(" ", 1)[1] for ln in lines if ln[0] != "#"}
+    counts = q.device_counts(db)
+    assert counts.total > counts.online > 0
+    assert samples['lanscape_atlas_devices{state="online"}'] == str(counts.online)
+    assert samples['lanscape_atlas_devices{state="offline"}'] == str(counts.total - counts.online)
+    assert samples["lanscape_atlas_inbox_devices"] == str(counts.inbox)
+    assert (
+        samples['lanscape_atlas_collector_last_success_age_seconds{collector="arp"}'] == "120.000"
+    )
+    # A collector that never succeeded has no age, only its failure count.
+    assert not any('age_seconds{collector="nmap_light"}' in k for k in samples)
+    assert samples['lanscape_atlas_collector_consecutive_failures{collector="arp"}'] == "0"
+    assert samples['lanscape_atlas_collector_consecutive_failures{collector="nmap_light"}'] == "2"
+    assert samples['lanscape_atlas_collector_last_duration_seconds{collector="arp"}'] == "1.500"
+    observations = db.execute("select count(*) from observation").fetchone()[0]
+    assert observations > 0
+    assert samples["lanscape_atlas_observation_rows"] == str(observations)
+    assert samples["lanscape_atlas_ble_sighting_rows"] == "0"
+    size = int(samples["lanscape_atlas_database_size_bytes"])
+    assert (
+        size
+        == db.execute("pragma page_count").fetchone()[0]
+        * db.execute("pragma page_size").fetchone()[0]
+    )
+    assert size > 0
+    # No notifier configured: no notification metrics.
+    assert not any("notifications" in ln for ln in lines)
+    # Every metric has one HELP and one TYPE before its samples, and the page ends in a newline.
+    helps = [ln.split()[2] for ln in lines if ln.startswith("# HELP")]
+    types = [ln.split()[2] for ln in lines if ln.startswith("# TYPE")]
+    assert helps == types and len(set(helps)) == len(helps)
+    assert r.text.endswith("\n")
+
+
+def test_metrics_without_collector_rows(app: FastAPI) -> None:
+    with TestClient(app) as c:
+        text = c.get("/metrics").text
+    assert "lanscape_atlas_devices{" in text
+    assert "collector" not in text  # no rows yet: the metric families are left out
+
+
+def test_metrics_notification_counters(app: FastAPI) -> None:
+    from lanscape_atlas.notify import DeliveryHealth
+
+    class Stub:
+        def health(self) -> DeliveryHealth:
+            return DeliveryHealth(
+                target="ntfy://ntfy.example.com",
+                sent=7,
+                failed=2,
+                dropped=1,
+                quiet=3,
+                queued=4,
+                consecutive_failures=2,
+                last_ok=None,
+                last_error="HTTP 500 with a secret in it",
+                last_error_at=None,
+            )
+
+    app.state.notifier = Stub()
+    with TestClient(app) as c:
+        text = c.get("/metrics").text
+    assert "# TYPE lanscape_atlas_notifications_sent_total counter\n" in text
+    for line in (
+        "lanscape_atlas_notifications_sent_total 7",
+        "lanscape_atlas_notifications_failed_total 2",
+        "lanscape_atlas_notifications_dropped_total 1",
+        "lanscape_atlas_notifications_quiet_total 3",
+        "lanscape_atlas_notifications_queued 4",
+        "lanscape_atlas_notifications_consecutive_failures 2",
+    ):
+        assert line in text.splitlines()
+    # Counts only: the target and the last error text stay on the Status page.
+    assert "ntfy" not in text and "secret" not in text
+
+
+def test_metrics_escapes_label_values(app: FastAPI) -> None:
+    from lanscape_atlas.web.health import build_metrics
+
+    app.state.runner.record_status('we"ird\\name\n', None)
+    svc = app.state.service
+    text = build_metrics(svc, app.state.clock(), {}, None)
+    assert 'collector="we\\"ird\\\\name\\n"' in text
+
+
+def test_metrics_token_rule(tmp_path: Path, db: sqlite3.Connection, clock: FixedClock) -> None:
+    app = _make_app(tmp_path, db, clock, token=TOKEN)
+    good = {"Authorization": f"Bearer {TOKEN}"}
+    with TestClient(app) as c:
+        for path in ("/metrics", "/metrics/"):
+            r = c.get(path, follow_redirects=False)
+            assert r.status_code == 401, path
+            assert r.headers["www-authenticate"] == "Bearer"
+            assert "lanscape_atlas" not in r.text
+            wrong = c.get(path, headers={"Authorization": "Bearer nope"}, follow_redirects=False)
+            assert wrong.status_code == 401, path
+        ok = c.get("/metrics", headers=good)
+        assert ok.status_code == 200 and "lanscape_atlas_devices" in ok.text
+        # The Host check comes first, with or without a token.
+        refused = c.get("/metrics", headers={**good, "Host": "evil.example.com"})
+        assert refused.status_code == 421
+
+
+def test_metrics_without_a_token_is_open_like_the_rest(client: TestClient) -> None:
+    assert client.get("/metrics").status_code == 200
+
+
+def test_metrics_passes_the_host_check(client: TestClient) -> None:
+    assert client.get("/metrics", headers={"Host": "evil.example.com"}).status_code == 421
+
+
+def test_health_and_metrics_are_not_in_the_api_spec(client: TestClient) -> None:
+    paths = client.get("/api/openapi.json").json()["paths"]
+    assert "/healthz" not in paths and "/metrics" not in paths

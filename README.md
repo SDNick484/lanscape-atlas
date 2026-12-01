@@ -47,6 +47,8 @@ ranges, not a real network.
   in the same process. The API description is at `/docs` (Swagger UI, served from the
   app, no CDN). The spec itself is `/api/openapi.json`, which needs the bearer token
   when `api_token` is set; `/docs` then asks for the token and keeps it in the page only.
+  `/healthz` (liveness and readiness) and `/metrics` (Prometheus text) are for monitoring; see
+  [HTTP API: health and metrics](#http-api-health-and-metrics).
   Every `/api/v1` response is typed in that spec, so a client can be generated from it. The
   only free-form fields are the ones that hold JSON of any shape: a change's `old_value` and
   `new_value`, an interface's `hints`, and a drawn shape's `geometry`.
@@ -667,7 +669,8 @@ you type in the browser to `allowed_hosts` **with a port pattern**, e.g.
 Host header without a port, which is what a reverse proxy on 80/443 sends). A request
 for any other name gets `421` and a message naming the refused Host.
 
-An `api_token` protects only `/api` and `/mcp`. The pages and `/topology` stay open
+An `api_token` protects only `/api`, `/mcp` and `/metrics`. `/healthz` stays open (it
+carries no inventory data). The pages and `/topology` stay open
 to anyone who can reach the port, so put an authenticating proxy (e.g. Cloudflare
 Access) in front before exposing the app beyond a network you trust, and add the
 name the proxy forwards to `allowed_hosts`.
@@ -695,6 +698,12 @@ service crashes, `supervise-daemon` starts it again after 5 s, but gives up afte
 restarts within 5 minutes; `rc-service lanscape-atlas status` then says `crashed`. Fix
 the cause (see the log), then `rc-service lanscape-atlas zap` and
 `rc-service lanscape-atlas start`.
+
+The init script also has a health check: from 120 s after the start, and then every 60 s,
+`supervise-daemon` asks `GET /healthz` on the address in `bind_host` and `bind_port`
+(a wildcard bind is asked on loopback). When that is not HTTP 200, or does not answer
+within 5 s, the service is restarted. A `config.toml` the check cannot read or parse does
+not count as unhealthy. See [Health and metrics](#http-api-health-and-metrics).
 
 `lanscape-atlas update-oui` re-downloads the IEEE MA-L list. It validates the file
 before replacing the old one and leaves the old file in place on any failure, so it
@@ -744,7 +753,7 @@ stop the service, install from those wheels (no network), back up the database a
 floor plans (`lanscape-atlas backup`, as `lanscape`; last three kept) when the code
 changed, render `config.toml` from `setup.env`, migrate and start the service. It finishes by refreshing the vendor list (`update-oui`; a failed
 download is only a warning; the running service picks up a new list without a restart)
-and a smoke test of `/api/v1/collectors` and `/api/v1/devices`. The API token is
+and a smoke test of `/healthz`, `/api/v1/collectors` and `/api/v1/devices`. The API token is
 generated on the first run and kept afterwards unless you set `API_TOKEN`; the script
 never prints it.
 
@@ -788,7 +797,8 @@ Other things a run takes care of:
   `config.toml` while it is replaced), removed when the script exits, whatever the
   outcome. The config checks and `--dry-run` render `config.toml` in memory only, so
   its secrets are never written to a temporary file.
-- **The smoke test** passes only when a collector finished a run after this start, not
+- **The smoke test** passes only when `/healthz` answers 200 (the database answers and
+  the scheduler runs) and a collector finished a run after this start, not
   on a `last_ok` left in the database by the previous version. When it fails, it says
   whether `rc-service` reports the service running.
 - **The weekly vendor list refresh.** The script installs
@@ -915,7 +925,7 @@ point.
 | `service_retention_days` | `30` | Days after last seen that a service (port) row is dropped; `0` never |
 | `history_retention_days` | `365` | Days of change log (History) kept, pruned nightly; a batch older than this can no longer be undone. `0` keeps everything. See [History retention](#history-retention) |
 | `ip_match_window_min` | `10` | Window for correlating an IP-only sighting to a known device |
-| `api_token` | unset | Static bearer token required for `/api` and `/mcp` |
+| `api_token` | unset | Static bearer token required for `/api`, `/mcp` and `/metrics` |
 | `allowed_hosts` | `[]` | Extra `Host` headers the app accepts (with or without `api_token`) |
 | `presence_grace_min` | derived | Minutes a device may go unseen before it is marked offline. Unset, it is twice the interval of the slowest enabled `arp` or `asusrouter` scan, never under 10 |
 | `mobile_presence_grace_min` | derived | The same for phones, tablets, and laptops. Unset, it is three times the grace, never under 30 |
@@ -1164,6 +1174,43 @@ all use that value. The Status page and `GET /api/v1/status` also show the commi
 deployed, read from `/opt/lanscape-atlas/.deployed-commit`. The commit is shown as unknown when
 that file is missing or unreadable, which is the case for a source checkout. Release notes are
 in [CHANGELOG.md](CHANGELOG.md).
+
+## HTTP API: health and metrics
+
+Two read-only endpoints for monitoring, outside `/api/v1`. They have no response model and
+are not in the OpenAPI spec: `/healthz` is a small fixed JSON object and `/metrics` is
+Prometheus text. Both still pass the `Host` check (`allowed_hosts`).
+
+`GET /healthz` (and `HEAD`) is 200 when the database answers and the scheduler is running,
+and 503 otherwise. It never needs the bearer token and returns no inventory data:
+
+```json
+{"status": "ok", "database": "ok", "scheduler": "running"}
+```
+
+`database` is `ok` or `unavailable` (no answer within 2 s, or an error); `scheduler` is
+`running`, or `stopped` while it is starting up or shutting down. The OpenRC init script and
+the installer's smoke test use it.
+
+`GET /metrics` is Prometheus text format 0.0.4, written by hand (no dependency). It reveals
+counts, so it needs `Authorization: Bearer <api_token>` when `api_token` is set (a scrape job
+sets `authorization: {credentials: ...}`), and is open like the rest of the app when it is not.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `lanscape_atlas_devices{state}` | gauge | Devices, `state` is `online` or `offline` |
+| `lanscape_atlas_inbox_devices` | gauge | Devices waiting in the inbox |
+| `lanscape_atlas_collector_last_success_age_seconds{collector}` | gauge | Seconds since the last success (absent until the first) |
+| `lanscape_atlas_collector_consecutive_failures{collector}` | gauge | Failed runs since the last success |
+| `lanscape_atlas_collector_last_duration_seconds{collector}` | gauge | How long the last run took (collect and ingest); absent until a run in this process, and not kept across a restart |
+| `lanscape_atlas_observation_rows` | gauge | Raw sightings stored |
+| `lanscape_atlas_ble_sighting_rows` | gauge | Bluetooth sighting rows stored |
+| `lanscape_atlas_database_size_bytes` | gauge | SQLite file size, without the write-ahead log |
+| `lanscape_atlas_notifications_{sent,failed,dropped,quiet}_total` | counter | Notifications since the process started (only with `[notify]`) |
+| `lanscape_atlas_notifications_queued`, `..._consecutive_failures` | gauge | Waiting to send; failures since the last success (only with `[notify]`) |
+
+Bluetooth reports its health as a collector row too, so it appears under `collector` with
+an age and a failure count but no duration.
 
 ## MCP
 

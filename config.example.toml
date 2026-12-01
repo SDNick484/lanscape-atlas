@@ -23,6 +23,7 @@ service_retention_days = 30
 # a newer undo points at is kept.
 history_retention_days = 365
 ip_match_window_min = 10
+# When set, /api, /mcp and /metrics need "Authorization: Bearer <api_token>". /healthz never does.
 # api_token = ""
 # The app (pages, /api, /mcp) only accepts these Host headers (plus localhost and
 # bind_host) to block DNS rebinding, with or without api_token. Add the name a proxy

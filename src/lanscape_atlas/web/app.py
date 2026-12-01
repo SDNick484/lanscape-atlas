@@ -66,6 +66,7 @@ from lanscape_atlas.web.events_stream import LiveHub
 from lanscape_atlas.web.events_stream import router as events_router
 from lanscape_atlas.web.floorplan_api import STALE_MESSAGE, STALE_SHAPES_MESSAGE
 from lanscape_atlas.web.floorplan_api import router as floorplan_router
+from lanscape_atlas.web.health import router as health_router
 
 log = logging.getLogger(__name__)
 
@@ -77,8 +78,15 @@ API_DOCS_PAGE = Path(__file__).parent / "static" / "api-docs.html"
 
 
 def _is_protected(path: str) -> bool:
-    # "/api" and "/api/..." ; "/mcp" and anything starting with it ("/mcp*").
-    return path == "/api" or path.startswith("/api/") or path.startswith("/mcp")
+    # "/api" and "/api/..." ; "/mcp" and anything starting with it ("/mcp*"); "/metrics"
+    # (it reveals counts). "/healthz" is not here: it answers with no inventory data.
+    return (
+        path == "/api"
+        or path.startswith("/api/")
+        or path.startswith("/mcp")
+        or path == "/metrics"
+        or path.startswith("/metrics/")
+    )
 
 
 def _route_path(scope: Scope) -> str:
@@ -96,7 +104,9 @@ def _needs_auth(scope: Scope) -> bool:
 
 
 class BearerAuthMiddleware:
-    """Pure ASGI middleware: ``/api/*`` and ``/mcp*`` need ``Authorization: Bearer <token>``.
+    """Pure ASGI middleware: ``/api/*``, ``/mcp*`` and ``/metrics`` need a Bearer token.
+
+    The header is ``Authorization: Bearer <token>``.
 
     Being ASGI-level it also covers routers and apps mounted after ``create_app``,
     and it does not buffer streaming responses (the MCP transport streams).
@@ -544,12 +554,14 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         sched = None
+        app.state.scheduler = None
         notify_task: asyncio.Task[None] | None = None
         try:
             if start_background:
                 sched = await start_scheduler(
                     settings, runner, collectors, service, bluetooth=bluetooth
                 )
+                app.state.scheduler = sched
                 if notifier is not None:
                     # Its first pass runs before any scan has finished, so it sees them all.
                     notify_task = asyncio.create_task(notifier.run(), name="notify")
@@ -563,6 +575,7 @@ def create_app(
             async with mcp_server.session_manager.run():
                 yield
         finally:
+            app.state.scheduler = None
             live.close()  # open /events streams end, so they do not hold the shutdown
             await _cancel_tasks(app.state.deep_scan_tasks)
             if sched is not None:
@@ -600,6 +613,10 @@ def create_app(
     app.state.bluetooth = bluetooth
     app.state.notifier = notifier
     app.state.deep_scan_runner = run_nmap
+    # /healthz: the scheduler is set by the lifespan (None until it starts and after it
+    # stops); with start_background=False there is none by design, which is not a fault.
+    app.state.scheduler = None
+    app.state.background = start_background
     # device_id -> in-flight deep scan task (at most one per device).
     app.state.deep_scan_tasks = {}
 
@@ -650,5 +667,6 @@ def create_app(
     app.include_router(floorplan.router)
     app.include_router(find.router)
     app.include_router(events_router)
+    app.include_router(health_router)
     pages.install(app)
     return app
