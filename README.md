@@ -40,6 +40,8 @@ ranges, not a real network.
   only free-form fields are the ones that hold JSON of any shape: a change's `old_value` and
   `new_value`, an interface's `hints`, and a drawn shape's `geometry`.
 - **Vendor lookup** from a local IEEE OUI file; no network call at lookup time.
+- **Home Screen app and theme**: installable on a phone, and a light, dark or system
+  theme switch in the header. See [Home Screen app and theme](#home-screen-app-and-theme).
 - **Floor plan** (Phase 2): upload a plan or start a blank one with real dimensions,
   set its scale, draw rooms, place devices. See below.
 - **Bluetooth Find** (Phase 3): where was my remote or phone last heard, by room, from
@@ -573,6 +575,19 @@ Put a token in `secret` (or `LANSCAPE_NOTIFY_SECRET`): it is sent as
 `Authorization: Bearer <secret>` and never logged. Logs and the Status page name the target
 by scheme and host only, because an ntfy topic name works like a password on a public
 server.
+
+## Home Screen app and theme
+
+The page can be added to a phone's Home Screen (Add to Home Screen in Safari, or Install app
+or Add to Home screen in Chrome). It opens standalone, with no browser bar. There is no
+service worker and nothing is cached offline, so the inventory is always live.
+Browsers install only from a secure origin, so over plain HTTP on the LAN Android Chrome may
+offer just a shortcut. iOS Safari is not affected.
+
+The header has a **System / Light / Dark** switch. System follows the device setting.
+A light or dark choice is kept in this browser's `localStorage` (key `atlas-theme`) and applies
+on every page of the app. It is per browser, not per server. The choice is applied before the
+page is drawn, so there is no flash of the other theme.
 
 ## Requirements
 

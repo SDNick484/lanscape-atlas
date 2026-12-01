@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import sqlite3
+import struct
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -911,3 +912,48 @@ def test_history_page_only_loads_undo_links_for_shown_batches(
         .text.split(f'id="batch-{b[0]}"', 1)[1]
         .split("</section>", 1)[0]
     )
+
+
+# ------------------------------------------------- installable app and theme switch
+
+
+def test_manifest_is_served_as_a_web_manifest(client: TestClient) -> None:
+    html = client.get("/").text
+    assert '<link rel="manifest" href="/static/manifest.webmanifest">' in html
+    assert '<link rel="apple-touch-icon" href="/static/icon-180.png">' in html
+    r = client.get("/static/manifest.webmanifest")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("application/manifest+json")
+    manifest = r.json()
+    assert manifest["name"] == "lanscape-atlas" and manifest["display"] == "standalone"
+    # start_url and scope resolve against the manifest's URL, so they hold behind a path prefix.
+    assert manifest["start_url"] == "../" and manifest["scope"] == "../"
+    assert len(manifest["icons"]) == 2
+    for icon in manifest["icons"]:
+        # Icon paths are relative to the manifest too: they land under /static/.
+        r = client.get(f"/static/{icon['src']}")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+        assert r.content.startswith(b"\x89PNG\r\n\x1a\n")
+        width, height = struct.unpack(">II", r.content[16:24])
+        assert icon["sizes"] == f"{width}x{height}"
+
+
+def test_app_icons_are_generated_and_only_sizes_we_serve(client: TestClient) -> None:
+    for size in (180, 192, 512):
+        r = client.get(f"/static/icon-{size}.png")
+        assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+        assert r.headers["cache-control"] == "public, max-age=86400"
+    assert client.get("/static/icon-64.png").status_code == 404
+
+
+def test_theme_script_is_synchronous_and_runs_before_the_stylesheet(client: TestClient) -> None:
+    html = client.get("/").text
+    # No defer or async: the saved choice must be on <html> before the stylesheet paints.
+    assert '<script src="/static/theme.js"></script>' in html
+    assert html.index('src="/static/theme.js"') < html.index('href="/static/app.css"')
+    assert html.index('src="/static/theme.js"') < html.index('src="/static/htmx.min.js"')
+    assert "<script>" not in html  # the policy forbids inline script
+    for value in ("system", "light", "dark"):
+        assert f'name="theme" value="{value}"' in html
+    assert 'value="system" checked>' in html
+    assert client.get("/static/theme.js").status_code == 200
