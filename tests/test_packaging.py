@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from lanscape_atlas import __version__
+
 ROOT = Path(__file__).resolve().parent.parent
 # Imported directly but guaranteed by a declared dependency: name -> provider.
 TRANSITIVE = {"starlette": "fastapi", "pydantic": "fastapi", "PIL": "pillow"}
@@ -58,8 +60,8 @@ def test_migration_files_are_packaged() -> None:
 
 
 @pytest.fixture(scope="module")
-def wheel_names(tmp_path_factory: pytest.TempPathFactory) -> set[str]:
-    """File names inside a wheel built from this tree, as production would install it."""
+def wheel_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A wheel built from this tree, as production would install it."""
     out = tmp_path_factory.mktemp("wheel")
     proc = subprocess.run(
         [sys.executable, "-m", "pip", "wheel", str(ROOT), "--no-deps", "--no-build-isolation"]
@@ -74,7 +76,13 @@ def wheel_names(tmp_path_factory: pytest.TempPathFactory) -> set[str]:
             pytest.fail(message)
         pytest.skip(message)
     (wheel,) = out.glob("*.whl")
-    with zipfile.ZipFile(wheel) as zf:
+    return wheel
+
+
+@pytest.fixture(scope="module")
+def wheel_names(wheel_file: Path) -> set[str]:
+    """File names inside the wheel."""
+    with zipfile.ZipFile(wheel_file) as zf:
         return set(zf.namelist())
 
 
@@ -102,3 +110,31 @@ def test_wheel_contains_templates_static_migrations_and_data(wheel_names: set[st
     assert not missing, f"missing from the built wheel: {missing}"
     assert "lanscape_atlas/web/templates/base.html" in wheel_names
     assert "lanscape_atlas/data/oui_sample.csv" in wheel_names
+
+
+def test_version_is_single_sourced() -> None:
+    """Hatch reads ``__version__``; nothing else spells the version out."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert "version" in project["project"]["dynamic"]
+    assert "version" not in project["project"]
+    assert project["tool"]["hatch"]["version"]["path"] == "src/lanscape_atlas/__init__.py"
+    for rel in ("src/lanscape_atlas/mcp_server.py", "src/lanscape_atlas/web/app.py"):
+        source = (ROOT / rel).read_text()
+        assert "__version__" in source, rel
+        assert not re.search(r'version\s*=\s*"\d', source), f"literal version in {rel}"
+
+
+def test_wheel_version_matches_package(wheel_file: Path) -> None:
+    with zipfile.ZipFile(wheel_file) as zf:
+        (metadata_name,) = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
+        metadata = zf.read(metadata_name).decode()
+    assert f"\nVersion: {__version__}\n" in metadata
+    assert wheel_file.name.startswith(f"lanscape_atlas-{__version__}-")
+
+
+def test_changelog_has_unreleased_section() -> None:
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert text.startswith("# Changelog\n")
+    assert "## [Unreleased]" in text
+    assert "Keep a Changelog" in text
+    assert "Semantic Versioning" in text

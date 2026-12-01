@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lanscape-atlas"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Home network inventory: devices, services, topology."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -50,6 +50,11 @@ browser = [
 
 [project.scripts]
 lanscape-atlas = "lanscape_atlas.cli:main"
+
+# The version lives in one place: __version__ in this file. The MCP server, the API and the
+# Status page read it from there too.
+[tool.hatch.version]
+path = "src/lanscape_atlas/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/lanscape_atlas"]
