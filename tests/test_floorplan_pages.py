@@ -138,6 +138,12 @@ def test_page_loads_view_script_first_and_zoom_controls(client_csrf: TestClient)
     page_js = html.index('src="/static/floorplan.js" defer')
     search_js = html.index('src="/static/floorplan-search.js" defer')
     assert view_js < page_js < search_js
+    # The shared scripts (geometry, fetch helper, search combobox) load before the page's.
+    shared = [
+        html.index(f'src="/static/{name}.js" defer')
+        for name in ("atlas-common", "atlas-geometry", "atlas-http", "atlas-search")
+    ]
+    assert shared == sorted(shared) and shared[-1] < view_js
     for id_ in ("zoom-in", "zoom-out", "zoom-fit", "fp-view", "fp-search", "fp-search-list"):
         assert f'id="{id_}"' in html
     # The image and the SVG overlay share the one transformed wrapper.
@@ -147,6 +153,10 @@ def test_page_loads_view_script_first_and_zoom_controls(client_csrf: TestClient)
         "/static/floorplan-view.js",
         "/static/floorplan.js",
         "/static/floorplan-search.js",
+        "/static/atlas-common.js",
+        "/static/atlas-geometry.js",
+        "/static/atlas-http.js",
+        "/static/atlas-search.js",
     ):
         assert client_csrf.get(path).status_code == 200
 

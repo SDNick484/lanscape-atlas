@@ -260,6 +260,13 @@ def test_page_has_draw_mode(client: TestClient, blank: None) -> None:
     assert 'id="snap-toggle" checked' in html and 'id="lengths-toggle" checked' in html
     assert 'src="/static/floorplan-draw.js"' in html
     assert html.index("floorplan-draw.js") < html.index("/static/floorplan.js")
+    # The draw modules load, in this order, before the file that builds the session.
+    parts = ["atlas-geometry", "floorplan-draw-kinds", "floorplan-draw-tools"]
+    parts += ["floorplan-draw-select", "floorplan-draw-edits", "floorplan-draw"]
+    at = [html.index(f'src="/static/{name}.js" defer') for name in parts]
+    assert at == sorted(at)
+    for name in parts:
+        assert client.get(f"/static/{name}.js").status_code == 200
 
 
 def test_lengths_toggle_only_with_a_scale(client: TestClient, svc: Service) -> None:

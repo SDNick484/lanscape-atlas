@@ -262,7 +262,14 @@ def test_topology_page_renders(client: TestClient) -> None:
     token = client.cookies.get("atlas_csrf")
     assert token and f'data-csrf="{token}"' in html
     assert "cdn" not in html.lower() and "unpkg" not in html
-    for path in ("/static/cytoscape.min.js", "/static/topology.js"):
+    shared = ("atlas-common", "atlas-http", "atlas-search")
+    at = [html.index(f'/static/{name}.js"') for name in shared]
+    assert at == sorted(at) and at[-1] < html.index("/static/topology.js")
+    for path in (
+        "/static/cytoscape.min.js",
+        "/static/topology.js",
+        *(f"/static/{n}.js" for n in shared),
+    ):
         assert client.get(path).status_code == 200
 
 
