@@ -60,6 +60,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, Validat
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
+from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.floorplan.image import (
     MAX_BYTES,
     read_dimensions,
@@ -343,24 +344,24 @@ def plan_image(request: Request, ext: str) -> Response:
         or stored_ext not in CONTENT_TYPES
         or not path.is_file()
     ):
-        raise KeyError("no floor plan image")
+        raise NotFound("no floor plan image")
     return FileResponse(path, media_type=CONTENT_TYPES[stored_ext], headers=IMAGE_HEADERS)
 
 
 async def _read_bounded(request: Request) -> None:
-    """Buffer the request body, refusing (ValueError) more than ``UPLOAD_LIMIT`` bytes.
+    """Buffer the request body, refusing (Invalid) more than ``UPLOAD_LIMIT`` bytes.
 
     Starlette's ``request.form()`` then parses the buffered body.
     """
     length = request.headers.get("content-length", "")
     if length.isdigit() and int(length) > UPLOAD_LIMIT:
-        raise ValueError("image is larger than 10 MiB")
+        raise Invalid("image is larger than 10 MiB")
     chunks: list[bytes] = []
     size = 0
     async for chunk in request.stream():
         size += len(chunk)
         if size > UPLOAD_LIMIT:
-            raise ValueError("image is larger than 10 MiB")
+            raise Invalid("image is larger than 10 MiB")
         chunks.append(chunk)
     request._body = b"".join(chunks)
 
@@ -388,17 +389,17 @@ def _save_plan(svc: Service, data_dir: Path, data: bytes, ext: str) -> None:
 async def upload_plan(request: Request) -> Response:
     try:
         await _read_bounded(request)
-    except ValueError as e:
+    except Invalid as e:
         return await run_in_threadpool(_page, request, ("error", _message(e)), 422)
     form = await csrf_form(request)
     upload = form.get("file")
     try:
         if not isinstance(upload, UploadFile):
-            raise ValueError("choose an image file to upload")
+            raise Invalid("choose an image file to upload")
         data = await upload.read()
         ext = _upload_ext(upload.filename)
         await run_in_threadpool(_save_plan, _service(request), _data_dir(request), data, ext)
-    except ValueError as e:
+    except Invalid as e:
         return await run_in_threadpool(_page, request, ("error", _message(e)), 422)
     return _redirect(request, "/floorplan?saved=plan")
 
@@ -415,13 +416,13 @@ def save_room(request: Request, form: Form) -> Response:
         try:
             polygon = json.loads(_text(form, "polygon"))
         except json.JSONDecodeError:
-            raise ValueError("polygon must be JSON: a list of [x, y] pairs") from None
+            raise Invalid("polygon must be JSON: a list of [x, y] pairs") from None
         try:
             body = RoomBody(name=_text(form, "name").strip(), polygon=polygon)
         except ValidationError:
-            raise ValueError("room name (up to 200 characters) and polygon are required") from None
+            raise Invalid("room name (up to 200 characters) and polygon are required") from None
         batch_id = svc.save_room(ACTOR, body.name, body.polygon)
-    except ValueError as e:
+    except Invalid as e:
         return _page(request, ("error", _message(e)), 422)
     with svc.lock:
         cleared = svc.conn.execute(
@@ -436,7 +437,7 @@ def save_room(request: Request, form: Form) -> Response:
 def rename_room(request: Request, place_id: PathId, form: Form) -> Response:
     try:
         _service(request).rename_room(ACTOR, place_id, _text(form, "new_name").strip())
-    except ValueError as e:
+    except Invalid as e:
         return _page(request, ("error", _message(e)), 422)
     return _redirect(request, "/floorplan?saved=rename")
 
@@ -446,9 +447,9 @@ def _blank_side(form: Any, key: str, label: str, per_unit: float) -> float:
     try:
         value = float(text)
     except ValueError:
-        raise ValueError(f"{label} must be a number") from None
+        raise Invalid(f"{label} must be a number") from None
     if not math.isfinite(value):
-        raise ValueError(f"{label} must be a number")
+        raise Invalid(f"{label} must be a number")
     return value * per_unit
 
 
@@ -457,11 +458,11 @@ def create_blank(request: Request, form: Form) -> Response:
     units = _text(form, "units")
     try:
         if units not in UNIT_MM:
-            raise ValueError("choose feet or metres")
+            raise Invalid("choose feet or metres")
         width = _blank_side(form, "width", "width", UNIT_MM[units])
         depth = _blank_side(form, "depth", "depth", UNIT_MM[units])
         _service(request).create_blank_plan(ACTOR, width_mm=width, height_mm=depth, units=units)
-    except ValueError as e:
+    except Invalid as e:
         return _page(request, ("error", _message(e)), 422)
     return _redirect(request, "/floorplan?saved=blank&layout=1")
 
@@ -470,7 +471,7 @@ def create_blank(request: Request, form: Form) -> Response:
 def set_units(request: Request, form: Form) -> Response:
     try:
         _service(request).set_plan_units(ACTOR, _text(form, "units"))
-    except ValueError as e:
+    except Invalid as e:
         return _page(request, ("error", _message(e)), 422)
     return _redirect(request, "/floorplan?saved=units")
 

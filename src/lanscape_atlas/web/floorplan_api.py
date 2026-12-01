@@ -3,7 +3,7 @@
 Writes go through ``Service`` with ``actor="user"`` (the ``/api/v1`` convention).
 Request bodies are strict: unknown fields are rejected (so a client cannot name
 its own actor) and ids and flags are not coerced. Errors are mapped by the
-app-level handlers in ``app.py`` (KeyError 404, ValueError 422, StaleWrite 409).
+app-level handlers in ``app.py`` (NotFound 404, Invalid 422, StaleWrite 409).
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
+from lanscape_atlas.errors import Invalid
 from lanscape_atlas.service import Placement, Service
 from lanscape_atlas.service import queries as q
 
@@ -75,7 +76,7 @@ def apply_placements(svc: Service, actor: str, body: PlacementsBody) -> int:
     try:
         based_on = {int(k): v for k, v in body.based_on.items()}
     except ValueError:
-        raise ValueError("based_on keys must be device ids") from None
+        raise Invalid("based_on keys must be device ids") from None
     placements = [
         Placement(
             p.device_id,

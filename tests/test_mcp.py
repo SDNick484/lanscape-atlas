@@ -23,6 +23,7 @@ from conftest import FixedClock
 from lanscape_atlas.config import RouterSettings, Settings
 from lanscape_atlas.mcp_server import TOOL_NAMES, build_mcp
 from lanscape_atlas.observation import Observation
+from lanscape_atlas.service import queries
 from lanscape_atlas.web.app import create_app
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fake_house.json"
@@ -885,3 +886,37 @@ async def test_forget_device_tool_is_claude_and_undoable(app: FastAPI) -> None:
         _data(await _call(client, "undo", batch_id=r["batch_id"]))
         view = _data(await _call(client, "get_device", device_id=d["id"]))
         assert view["name"] == d["name"]
+
+
+@pytest.mark.parametrize("exc", [KeyError("secret_column"), ValueError("secret_column")])
+async def test_bare_errors_are_logged_and_not_echoed(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, exc: Exception
+) -> None:
+    """A bare KeyError or ValueError is a bug: logged, and its text never reaches the client."""
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise exc
+
+    async with _session(app) as client:
+        monkeypatch.setattr(queries, "get_device", boom)
+        with caplog.at_level(logging.ERROR, logger="lanscape_atlas.errors"):
+            r = await _call(client, "get_device", device_id=1)
+    assert r.is_error
+    assert "secret_column" not in _text(r)
+    records = [rec for rec in caplog.records if rec.name == "lanscape_atlas.errors"]
+    assert len(records) == 1 and "get_device" in records[0].getMessage()
+    assert records[0].exc_info is not None and records[0].exc_info[1] is exc
+
+
+def test_error_message_maps_only_domain_errors() -> None:
+    from lanscape_atlas.errors import Invalid, NotFound
+    from lanscape_atlas.mcp_server import error_message
+
+    assert error_message(NotFound("no device with id 7")) == "device 7 not found"
+    assert error_message(NotFound("no such candidate")) == "no such candidate"
+    assert error_message(Invalid("name must be a non-empty string")) == (
+        "name must be a non-empty string"
+    )
+    assert error_message(OverflowError("Python int too large")) == "integer out of range"
+    assert error_message(KeyError("x")) is None
+    assert error_message(ValueError("x")) is None

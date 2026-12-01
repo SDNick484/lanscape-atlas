@@ -47,7 +47,7 @@ async def _deep_scan_job(svc: Service, ingestor: Ingestor, runner: Runner, devic
 def start_deep_scan(state: Any, device_id: int) -> asyncio.Task[None]:
     """Validate and start a background deep scan of ``device_id`` on the running loop.
 
-    ``state`` is ``app.state``. Raises ``KeyError`` (unknown device) or
+    ``state`` is ``app.state``. Raises ``NotFound`` (unknown device) or
     ``ScanRefused`` (policy, no usable IPv4, a scan of this device already running,
     or ``MAX_DEEP_SCANS`` scans running) before anything starts. Must be called on the
     event loop thread: check-then-insert into ``state.deep_scan_tasks`` relies on that to

@@ -22,6 +22,7 @@ from typing import Any
 
 from lanscape_atlas.clock import Clock, utcnow
 from lanscape_atlas.collectors.base import CollectorError
+from lanscape_atlas.errors import NotFound
 from lanscape_atlas.netutil import normalize_mac, valid_ipv4
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.service.queries import DEFAULT_WINDOW_MIN, current_lease_sql, window_arg
@@ -190,13 +191,13 @@ def check_deep_scan(
 ) -> str:
     """Return the IPv4 a deep scan of ``device_id`` would target, or refuse.
 
-    Raises ``KeyError`` for an unknown device and ``ScanRefused`` when policy forbids
+    Raises ``NotFound`` for an unknown device and ``ScanRefused`` when policy forbids
     the scan or the device has no usable current IPv4. Reads only; the caller holds
     ``Service.lock`` when the connection is shared.
     """
     row = conn.execute("SELECT scan_policy FROM device WHERE id = ?", (device_id,)).fetchone()
     if row is None:
-        raise KeyError(f"no device with id {device_id}")
+        raise NotFound(f"no device with id {device_id}")
     if row[0] == "never":
         raise ScanRefused("scan_policy=never")
     lease = conn.execute(

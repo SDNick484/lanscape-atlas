@@ -7,7 +7,7 @@ cookie set on page GETs, echoed as a hidden ``csrf`` form field or an
 
 Reads go through ``service.queries`` under ``service.lock``; writes go through
 ``Service`` with ``actor="user"``. Service errors are rendered as HTML here
-(ValueError 422 inline, UndoConflict and ScanRefused 409 inline); anything left
+(Invalid 422 inline, UndoConflict and ScanRefused 409 inline); anything left
 over falls through to the app-level handlers, which render HTML for page paths.
 
 The topology page (Task 17) is the exception: its ``/topology/*`` endpoints take
@@ -36,6 +36,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData
 
 from lanscape_atlas.collectors.nmap import ScanRefused
+from lanscape_atlas.errors import Invalid, NotFound, message_of
 from lanscape_atlas.service import Placement, Service, StaleWrite, UndoConflict
 from lanscape_atlas.service import ble_queries as bq
 from lanscape_atlas.service import queries as q
@@ -154,7 +155,7 @@ def _redirect(request: Request, path: str) -> RedirectResponse:
 
 
 def _message(exc: BaseException) -> str:
-    return str(exc.args[0]) if exc.args else type(exc).__name__
+    return message_of(exc, type(exc).__name__)
 
 
 # --------------------------------------------------------------------- CSRF
@@ -427,7 +428,7 @@ def device_save(request: Request, device_id: PathId, form: Form) -> Response:
             svc.update_device(ACTOR, device_id, changes)
         if place_changed and new_place is not None:
             svc.set_place(ACTOR, device_id, new_place)
-    except ValueError as e:
+    except Invalid as e:
         values = {k: _or(submitted[k], current[k]) for k in current}
         return _device_page(
             request,
@@ -457,22 +458,22 @@ def device_roaming(request: Request, device_id: PathId, form: Form) -> Response:
     choice = _text(form, "roaming")
     try:
         if choice not in ("on", "off"):
-            raise ValueError("roaming must be on or off")
+            raise Invalid("roaming must be on or off")
         with svc.lock:
             row = svc.conn.execute(
                 "SELECT place_id FROM device WHERE id = ?", (device_id,)
             ).fetchone()
             if row is None:
-                raise KeyError(f"no device with id {device_id}")
+                raise NotFound(f"no device with id {device_id}")
             seen = q.last_placement_batch(svc.conn, device_id)
         if row[0] is None:
-            raise ValueError("assign a room before marking the device roaming")
+            raise Invalid("assign a room before marking the device roaming")
         placement = Placement(device_id, int(row[0]), None, None, roaming=choice == "on")
         svc.place_devices(ACTOR, [placement], {device_id: seen})
     except StaleWrite:
         page = _load_view(svc, device_id)
         return _device_page(request, page, flash=("error", STALE_MESSAGE), status_code=409)
-    except ValueError as e:
+    except Invalid as e:
         page = _load_view(svc, device_id)
         return _device_page(request, page, flash=("error", _message(e)), status_code=422)
     return _redirect(request, f"/devices/{device_id}")
@@ -512,7 +513,7 @@ def device_forget(request: Request, device_id: PathId, form: Form) -> Response:
     nxt = _forget_next(_text(form, "next"))
     try:
         _service(request).forget_device(ACTOR, device_id)
-    except ValueError as e:
+    except Invalid as e:
         return _forget_page(request, device_id, nxt, ("error", _message(e)), 422)
     return _redirect(request, "/inbox" if nxt == "inbox" else "/")
 
@@ -560,9 +561,9 @@ def inbox_name(request: Request, device_id: PathId, form: Form) -> Response:
         fields["type"] = kind
     try:
         if not name.strip():
-            raise ValueError("name must not be empty")
+            raise Invalid("name must not be empty")
         _service(request).update_device(ACTOR, device_id, fields)
-    except ValueError as e:
+    except Invalid as e:
         return _inbox_page(request, ("error", _message(e)), 422)
     return _redirect(request, "/inbox")
 
@@ -580,9 +581,9 @@ def claim(request: Request, interface_id: PathId, form: Form) -> Response:
     raw = (_text(form, "device_id") or "").strip()
     try:
         if not raw.isdigit() or not 1 <= int(raw) <= MAX_ID:
-            raise ValueError("choose a device to claim the interface onto")
+            raise Invalid("choose a device to claim the interface onto")
         _service(request).claim_interface(ACTOR, interface_id, int(raw))
-    except ValueError as e:
+    except Invalid as e:
         return _inbox_page(request, ("error", _message(e)), 422)
     return _redirect(request, "/inbox")
 
@@ -658,7 +659,7 @@ def history_undo(request: Request, batch_id: PathId, form: Form) -> Response:
         else:
             msg = f"#{batch_id}: {e}"
         return _history_page(request, actor, flash=("error", msg), status_code=409)
-    except ValueError as e:
+    except Invalid as e:
         flash = ("error", f"#{batch_id}: {_message(e)}")
         return _history_page(request, actor, flash=flash, status_code=422)
     suffix = "?" + urlencode({"actor": actor}) if actor else ""
@@ -773,9 +774,9 @@ def status_link_scanner(request: Request, scanner_id: PathId, form: Form) -> Res
     try:
         device_id = int(raw) if raw.strip() else None
     except ValueError:
-        raise ValueError("device_id must be a number or empty") from None
+        raise Invalid("device_id must be a number or empty") from None
     if device_id is not None and not 1 <= device_id <= MAX_ID:
-        raise ValueError("device_id out of range")
+        raise Invalid("device_id out of range")
     batch = _service(request).link_scanner(ACTOR, scanner_id, device_id)
     outcome = "unchanged" if batch == 0 else ("linked" if device_id is not None else "unlinked")
     return _redirect(request, f"/status?scanner={outcome}")

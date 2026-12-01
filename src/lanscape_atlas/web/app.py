@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exception_handlers import (
     http_exception_handler,
     request_validation_exception_handler,
@@ -44,6 +45,7 @@ from lanscape_atlas.clock import Clock, utcnow
 from lanscape_atlas.collectors import build_collectors
 from lanscape_atlas.collectors.nmap import ScanRefused, run_nmap
 from lanscape_atlas.config import Settings
+from lanscape_atlas.errors import Invalid, NotFound, classify, message_of, unexpected
 from lanscape_atlas.events import EventBus
 from lanscape_atlas.ingest import Ingestor
 from lanscape_atlas.mcp_server import build_mcp
@@ -128,10 +130,7 @@ class BearerAuthMiddleware:
 
 
 def _message(exc: BaseException, default: str) -> str:
-    # str(KeyError("x")) is "'x'"; use the bare argument instead.
-    if exc.args:
-        return str(exc.args[0])
-    return default
+    return message_of(exc, default)
 
 
 JSON_PAGE_PATHS = ("/floorplan/placements", "/floorplan/scale", "/floorplan/shapes")
@@ -148,16 +147,24 @@ def _is_page(request: Request) -> bool:
     return not _wants_json(request.scope)
 
 
-async def _key_error(request: Request, exc: Exception) -> Response:
+def _answer(request: Request, status: int, message: str) -> Response:
     if _is_page(request):
-        return pages.error_page(request, 404, _message(exc, "not found"))
-    return JSONResponse({"detail": _message(exc, "not found")}, status_code=404)
+        return pages.error_page(request, status, message)
+    return JSONResponse({"detail": message}, status_code=status)
 
 
-async def _value_error(request: Request, exc: Exception) -> Response:
-    if _is_page(request):
-        return pages.error_page(request, 422, _message(exc, "invalid request"))
-    return JSONResponse({"detail": _message(exc, "invalid request")}, status_code=422)
+async def _domain_error(request: Request, exc: Exception) -> Response:
+    """``NotFound`` 404, ``Invalid`` 422, ``OverflowError`` 422 (see ``errors.classify``)."""
+    known = classify(exc)
+    if known is None:  # unreachable: only classified types are registered here
+        known = unexpected(exc, request.url.path)
+    return _answer(request, known.status, known.message)
+
+
+async def _bare_error(request: Request, exc: Exception) -> Response:
+    """A bare ``KeyError`` or ``ValueError`` is a bug: log it, answer a generic 500."""
+    known = unexpected(exc, f"{request.method} {request.url.path}")
+    return _answer(request, known.status, known.message)
 
 
 async def _undo_conflict(request: Request, exc: Exception) -> Response:
@@ -178,13 +185,6 @@ async def _stale_write(request: Request, exc: Exception) -> Response:
         {"detail": "conflict", "conflicting": list(exc.conflicting), "message": message},
         status_code=409,
     )
-
-
-async def _overflow(request: Request, exc: Exception) -> Response:
-    # e.g. an int inside PATCH ``fields`` too large for sqlite.
-    if _is_page(request):
-        return pages.error_page(request, 422, "integer out of range")
-    return JSONResponse({"detail": "integer out of range"}, status_code=422)
 
 
 async def _scan_refused(request: Request, exc: Exception) -> Response:
@@ -215,7 +215,13 @@ async def _validation_error(request: Request, exc: Exception) -> Response:
             for e in exc.errors()
         )
         return pages.error_page(request, 422, bad or "invalid request")
-    return await request_validation_exception_handler(request, exc)
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except ValueError:
+        # The default body echoes each error's ``input``; a JSON body holding NaN or
+        # Infinity makes that unserializable. Answer the same 422 without the echo.
+        errors = [{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]
+        return JSONResponse({"detail": jsonable_encoder(errors)}, status_code=422)
 
 
 _LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
@@ -535,9 +541,13 @@ def create_app(
     if host_patterns is not None:
         app.add_middleware(HostAllowlistMiddleware, patterns=host_patterns)
 
-    app.add_exception_handler(KeyError, _key_error)
-    app.add_exception_handler(ValueError, _value_error)
-    app.add_exception_handler(OverflowError, _overflow)
+    # Handlers are picked by the exception's most specific class: the domain errors answer
+    # 404 and 422, the bare KeyError and ValueError behind them are logged 500s.
+    app.add_exception_handler(NotFound, _domain_error)
+    app.add_exception_handler(Invalid, _domain_error)
+    app.add_exception_handler(OverflowError, _domain_error)
+    app.add_exception_handler(KeyError, _bare_error)
+    app.add_exception_handler(ValueError, _bare_error)
     app.add_exception_handler(UndoConflict, _undo_conflict)
     app.add_exception_handler(StaleWrite, _stale_write)
     app.add_exception_handler(DeepScanLimitReached, _scan_busy)

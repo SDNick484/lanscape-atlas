@@ -4,7 +4,7 @@ Writes go through ``Service`` with ``actor="user"``. Reads take ``service.lock``
 (one shared connection). Handlers are plain ``def`` so FastAPI runs them in its
 threadpool; only deep scan is ``async`` because it starts an asyncio task.
 Query dataclasses are returned via ``dataclasses.asdict``. Errors are mapped by
-the app-level handlers in ``app.py`` (KeyError 404, ValueError 422, UndoConflict
+the app-level handlers in ``app.py`` (NotFound 404, Invalid 422, UndoConflict
 and ScanRefused 409).
 """
 

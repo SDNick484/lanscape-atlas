@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -633,3 +634,54 @@ def test_forget_from_inbox_returns_to_inbox_and_refusal_shows_error(
     service.remove_link("user", service.conn.execute("select id from link").fetchone()[0])
     r = _post(client, f"/devices/{dev}/forget", {"next": "inbox"})
     assert r.status_code == 303 and r.headers["location"] == "/inbox"
+
+
+# ----------------------------------------------------- domain errors versus bugs
+
+
+@pytest.mark.parametrize("exc", [KeyError("secret_column"), ValueError("secret_column")])
+def test_bare_errors_on_a_page_are_a_logged_500(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    exc: Exception,
+) -> None:
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise exc
+
+    monkeypatch.setattr(q, "get_device", boom)
+    with caplog.at_level(logging.ERROR, logger="lanscape_atlas.errors"):
+        r = client.get("/devices/1")
+    assert r.status_code == 500 and _is_html(r)
+    assert "internal error" in r.text and "secret_column" not in r.text
+    records = [rec for rec in caplog.records if rec.name == "lanscape_atlas.errors"]
+    assert len(records) == 1 and records[0].exc_info is not None
+
+
+def test_bare_value_error_in_a_form_post_is_not_shown_inline(
+    client: TestClient,
+    service: Service,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only Invalid renders inline as a 422; a bare ValueError from the service is a 500."""
+    with service.lock:
+        dev = q.list_devices(service.conn, limit=1)[0]
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("secret_column")
+
+    monkeypatch.setattr(Service, "forget_device", boom)
+    with caplog.at_level(logging.ERROR, logger="lanscape_atlas.errors"):
+        r = _post(client, f"/devices/{dev.id}/forget")
+    assert r.status_code == 500 and "secret_column" not in r.text
+    assert any(rec.name == "lanscape_atlas.errors" for rec in caplog.records)
+
+
+def test_known_domain_errors_keep_status_and_message_on_pages(client: TestClient) -> None:
+    r = client.get("/devices/999999")
+    assert r.status_code == 404 and "no device with id 999999" in r.text
+    r = _post(client, "/devices/999999", {"name": "x"})
+    assert r.status_code == 404 and "no device with id 999999" in r.text
+    r = _post(client, "/status/scanners/1/link", {"device_id": "x"})
+    assert r.status_code == 422 and "device_id must be a number or empty" in r.text
