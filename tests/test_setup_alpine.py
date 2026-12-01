@@ -25,6 +25,7 @@ import tomllib
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -2091,7 +2092,13 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def fake_api(last_ok: str | None, token: str) -> tuple[ThreadingHTTPServer, int]:
+FAKE_DEVICES = [{"id": 1, "online": True}, {"id": 2, "online": False}, {"id": 3, "online": True}]
+FAKE_PAGE = 2  # smaller than the smoke test's limit, so it has to follow next_offset
+
+
+def fake_api(
+    last_ok: str | None, token: str, *, bare_devices: bool = False
+) -> tuple[ThreadingHTTPServer, int]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             pass
@@ -2110,6 +2117,21 @@ def fake_api(last_ok: str | None, token: str) -> tuple[ThreadingHTTPServer, int]
                         "consecutive_failures": 0,
                     }
                 ]
+            elif self.path.startswith("/api/v1/devices") and bare_devices:
+                body = FAKE_DEVICES  # an older version: a bare list, no paging envelope
+            elif self.path.startswith("/api/v1/devices"):
+                query = parse_qs(urlsplit(self.path).query)
+                offset = int(query.get("offset", ["0"])[0])
+                limit = min(int(query.get("limit", ["1000"])[0]), FAKE_PAGE)
+                items = FAKE_DEVICES[offset : offset + limit]
+                more = offset + limit < len(FAKE_DEVICES)
+                body = {
+                    "items": items,
+                    "total": len(FAKE_DEVICES),
+                    "limit": limit,
+                    "offset": offset,
+                    "next_offset": offset + limit if more else None,
+                }
             else:
                 body = []
             data = json.dumps(body).encode()
@@ -2134,12 +2156,13 @@ def fake_api(last_ok: str | None, token: str) -> tuple[ThreadingHTTPServer, int]
     ],
     ids=["fresh", "stale", "never", "stale-and-down"],
 )
+@pytest.mark.parametrize("bare", [False, True], ids=["paged", "bare-list"])
 def test_smoke_test_needs_a_run_newer_than_this_start(
-    last_ok: str | None, running: bool, rc: int, tmp_path: Path
+    last_ok: str | None, running: bool, rc: int, bare: bool, tmp_path: Path
 ) -> None:
     conf = conf_path(tmp_path)
     assert write_conf(["sh"], tmp_path, {**BASE_ENV, "API_TOKEN": TOKEN}, conf).returncode == 0
-    server, port = fake_api(last_ok, TOKEN)
+    server, port = fake_api(last_ok, TOKEN, bare_devices=bare)
     try:
         proc = run_upgrade(
             tmp_path,
@@ -2162,6 +2185,9 @@ def test_smoke_test_needs_a_run_newer_than_this_start(
         server.server_close()
     assert proc.returncode == rc, proc.stdout + proc.stderr
     assert "API is up" in proc.stdout
+    # Every device is counted across pages (the API pages by next_offset since #40), and an
+    # older version's bare list still works (a --restore runs this check against one).
+    assert "devices: 3 (2 online)" in proc.stdout, proc.stdout
     if rc:
         assert f"no collector completed a run since the start ({STARTED_AT})" in proc.stdout
         if running:
