@@ -7,6 +7,7 @@
   <span><strong>{{ counts.online }}</strong> online</span>
   <span><a href="{{ root }}/inbox"><strong>{{ counts.inbox }}</strong> in inbox</a></span>
 </p>
+<p class="muted" id="build">lanscape-atlas <span class="mono">{{ build.version }}</span>{% if build.commit %}, commit <span class="mono">{{ build.commit[:12] }}</span>{% else %}, commit not recorded{% endif %}</p>
 <h2>Collectors</h2>
 <div class="table-wrap">
 <table>

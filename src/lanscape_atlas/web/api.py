@@ -17,6 +17,8 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field, TypeAdapter
 
+from lanscape_atlas import __version__
+from lanscape_atlas.build_info import deployed_commit
 from lanscape_atlas.service import queries as q
 from lanscape_atlas.service.core import SHORT_TEXT_MAX
 from lanscape_atlas.web.common import ACTOR, PathId, QueryId, get_service
@@ -179,6 +181,13 @@ _SEARCH_HITS: TypeAdapter[list[SearchHit]] = TypeAdapter(list[SearchHit])
 
 class DeepScanStarted(ResponseModel):
     status: Literal["started"]
+
+
+class AppStatus(ResponseModel):
+    """What is running. ``commit`` is the installer's stamp, or null when it is missing."""
+
+    version: str
+    commit: str | None
 
 
 class CollectorStatus(ResponseModel):
@@ -374,6 +383,15 @@ def get_topology(request: Request) -> TopologyGraph:
 def put_layout(request: Request, body: LayoutBody) -> LayoutResult:
     """Upsert saved node positions (``Service.save_topology_layout``)."""
     return LayoutResult(updated=get_service(request).save_topology_layout(body.positions))
+
+
+# ----------------------------------------------------------------- status
+
+
+@router.get("/status")
+def app_status() -> AppStatus:
+    """The package version and the deployed commit, when the installer recorded one."""
+    return AppStatus(version=__version__, commit=deployed_commit())
 
 
 # -------------------------------------------------------------- collectors

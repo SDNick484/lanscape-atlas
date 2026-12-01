@@ -33,7 +33,7 @@ ranges, not a real network.
   batches a page (a batch is never split across pages) and says how many there are.
   Batches older than `history_retention_days` (a year by default) are deleted nightly;
   see [History retention](#history-retention).
-- **Status** page with collector health and counts, and each collector's ingest counts (created, updated, unattached, dropped) from its last successful run.
+- **Status** page with collector health and counts, and each collector's ingest counts (created, updated, unattached, dropped) from its last successful run. It also shows the version and, when the installer recorded it, the deployed commit (see [Version](#version)).
 - **HTTP API** under `/api/v1` (OpenAPI via FastAPI) and an **MCP server** at `/mcp`
   in the same process. The API description is at `/docs` (Swagger UI, served from the
   app, no CDN). The spec itself is `/api/openapi.json`, which needs the bearer token
@@ -1145,6 +1145,16 @@ the list was cut:
   rows by `batch_id` across pages.
 
 `GET /api/v1/inbox`, `/services`, `/collectors` and `/search` are unchanged bare lists.
+`GET /api/v1/status` returns `{"version": "...", "commit": "..." | null}`; see [Version](#version).
+
+## Version
+
+The version is set once, in `__version__` in `src/lanscape_atlas/__init__.py`. The package
+metadata (Hatch reads it there), the MCP server, the OpenAPI description and the Status page
+all use that value. The Status page and `GET /api/v1/status` also show the commit the installer
+deployed, read from `/opt/lanscape-atlas/.deployed-commit`. The commit is shown as unknown when
+that file is missing or unreadable, which is the case for a source checkout. Release notes are
+in [CHANGELOG.md](CHANGELOG.md).
 
 ## MCP
 

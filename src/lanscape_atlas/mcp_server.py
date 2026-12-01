@@ -30,6 +30,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, ValidationError
 
+from lanscape_atlas import __version__
 from lanscape_atlas.collectors.nmap import ScanRefused
 from lanscape_atlas.errors import Invalid, NotFound, classify, message_of, unexpected
 from lanscape_atlas.service import Service, StaleShapes, StaleWrite, UndoConflict, queries
@@ -226,7 +227,7 @@ def build_mcp(
             "lanscape-atlas",
             title="lanscape-atlas",
             instructions=INSTRUCTIONS,
-            version="0.1.0",
+            version=__version__,
         )
     finally:
         root.handlers[:] = handlers

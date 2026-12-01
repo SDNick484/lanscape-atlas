@@ -1,0 +1,71 @@
+# Changelog
+
+All notable changes to lanscape-atlas are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the version follows
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Nothing is tagged yet.
+
+## [Unreleased]
+
+Everything on `main` so far, by build phase.
+
+### Phase 1: inventory, discovery and installer
+
+- Five discovery collectors: the ASUS router client list, `arp-scan`, mDNS, SSDP and a
+  nightly light `nmap` scan. A deep `nmap -sV` scan runs on demand for one device.
+- Stable device identity: names, types, icons, places, owners, notes and trust, each with
+  provenance (user, Claude or collector) and precedence user > Claude > collector.
+- Inbox for never-seen devices and unclaimed random-MAC interfaces.
+- Topology view with discovered and manual links, and History with per-batch undo.
+- Vendor lookup from a local IEEE OUI file, with no network call at lookup time.
+- HTTP API under `/api/v1`, its OpenAPI description, and an MCP server at `/mcp` in the
+  same process.
+- Status page with collector health.
+- Idempotent Alpine Linux installer that sets up an OpenRC service.
+
+### Phase 2: floor plan
+
+- Upload a plan, or start a blank one with real dimensions and a scale.
+- Draw rooms, walls and doors; add furniture, labels and room areas; place devices on the
+  plan; search devices and rooms.
+- Undo and redo for pending Draw edits. Unsaved work is kept when a save is refused.
+
+### Phase 3: Bluetooth Find
+
+- Find where a remote or phone was last heard, by room, from ESP32 Bluetooth proxies
+  through Home Assistant.
+- Candidates strongest first, with weaker ones behind a link.
+- "Not mine" hides a candidate, with undo, and the Status page lists hidden devices.
+- Scanners can be linked to a device on the Status page.
+- Reconnect backoff with jitter, and rate-limited failure logging.
+
+### Since phase 3
+
+- Notifications to a webhook or an ntfy topic for new devices, and per-device
+  online and offline alerts (opt-in).
+- Live updates over server-sent events, so open pages refresh when something changes.
+- Installable home screen app, and a light, dark or system theme switch.
+- Keyboard access to placing devices on the plan and linking topology nodes.
+- Forget a device from the page, the API or MCP.
+- Pagination for devices and history, with the list cut point stated.
+- Typed response models for every `/api/v1` route, with snapshot tests of the wire format.
+- Vendored Swagger UI for the API docs, so no CDN is used.
+- Security headers, a Host allowlist that stays on in token mode, and an Origin check on
+  every unsafe route.
+- Bounded and normalised user text, and JSON body size limits.
+- Config validation for ranges, unknown keys and collector schedules.
+- Backup and restore commands, and an installer that backs up, restores and rolls back a
+  failed upgrade without stopping the service.
+- Deep scans capped at two at a time across the process.
+- Constraints file pinning the tested dependency versions.
+- Expiry of never-curated devices, closed leases and stale services; change history pruned
+  by `history_retention_days`; observations kept three days by default.
+- Ingest run counts (created, updated, unattached, dropped) on the Status page.
+
+### Fixed since phase 3
+
+- Reconnect backoff no longer overflows, and scheduler misfire grace covers every job.
+- A returning interface reopens its lease instead of adding a row.
+- MAC-based device naming follows the live record set rather than the last resolve.
+- The OUI vendor table reloads when `oui.csv` changes.
+- Installer: a failed upgrade no longer leaves the service stopped, and it never follows
+  links in the service user's data directory.
