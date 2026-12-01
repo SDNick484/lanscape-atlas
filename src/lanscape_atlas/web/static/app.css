@@ -151,6 +151,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
 .filters label { color: var(--muted); }
 .filters input[type="search"] { min-width: 240px; }
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 12px 0; }
 
 .cols { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px; align-items: start; }
 @media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }

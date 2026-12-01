@@ -357,3 +357,90 @@ def test_ingested_move_leaves_old_ip_unfindable(db, ing, clock):
     (d,) = q.find_devices(db, "192.0.2.66")
     assert d.ipv4 == "192.0.2.66"
     assert scan_targets(db) == ["192.0.2.66"]
+
+
+# ------------------------------------------------------------------ paging
+
+
+def test_count_devices_matches_list_with_the_same_filters(db, make_device):
+    ids = [make_device(name=f"box-{i}", online=i % 2) for i in range(7)]
+    assert q.count_devices(db) == 7
+    assert q.count_devices(db, online=True) == len(q.list_devices(db, online=True)) == 3
+    assert q.count_devices(db, q="box-3") == 1
+    assert q.count_devices(db, q="nothing-matches") == 0
+    # The count ignores limit and offset: it is how many a caller could page through.
+    assert len(q.list_devices(db, limit=2, offset=1)) == 2
+    assert [d.id for d in q.list_devices(db, limit=None)] == ids
+    assert [d.id for d in q.list_devices(db, limit=3, descending=True)] == ids[::-1][:3]
+
+
+def test_device_page_envelope_walks_to_the_end(db, make_device):
+    ids = [make_device(name=f"box-{i}") for i in range(5)]
+    seen: list[int] = []
+    offset: int | None = 0
+    pages = 0
+    while offset is not None:
+        page = q.device_page(db, limit=2, offset=offset)
+        assert set(page) == {"items", "total", "limit", "offset", "next_offset"}
+        assert page["total"] == 5 and page["limit"] == 2 and page["offset"] == offset
+        seen += [d["id"] for d in page["items"]]
+        offset = page["next_offset"]
+        pages += 1
+    assert seen == ids and pages == 3
+    # Exactly full last page: nothing more, so no cursor.
+    assert q.device_page(db, limit=5)["next_offset"] is None
+    assert q.device_page(db, limit=4)["next_offset"] == 4
+    # Past the end and empty results are empty with the true total.
+    past = q.device_page(db, limit=2, offset=50)
+    assert (past["items"], past["total"], past["next_offset"]) == ([], 5, None)
+    none = q.device_page(db, q="nothing-matches")
+    assert (none["items"], none["total"], none["next_offset"]) == ([], 0, None)
+
+
+def test_change_page_cursor_is_stable_while_rows_arrive(db, svc, make_device):
+    d = make_device(name="a")
+    for i in range(5):
+        svc.update_device("user", d, {"name": f"n{i}"})
+    svc.update_device("claude", d, {"notes": "x"})
+    first = q.change_page(db, limit=4)
+    assert first["total"] == 6 and len(first["items"]) == 4
+    assert first["next_before"] == first["items"][-1]["id"]
+    svc.update_device("user", d, {"name": "newer"})  # lands after the first page was read
+    second = q.change_page(db, limit=4, before=first["next_before"])
+    assert second["total"] == 7  # total is every row, whatever the cursor
+    assert [c["id"] for c in second["items"]] == [2, 1] and second["next_before"] is None
+    assert q.change_page(db, actor="claude")["total"] == 1
+    assert q.change_page(db, limit=6)["next_before"] is not None  # 7 rows now
+
+
+def _batches(svc, d, n):
+    return [svc.update_device("user", d, {"name": f"n{i}"}) for i in range(n)]
+
+
+def test_history_batches_are_never_split(db, svc, make_device):
+    d = make_device(name="a")
+    one = _batches(svc, d, 2)
+    wide = svc.update_device("claude", d, {"notes": "n", "owner": "o", "type": "t"})
+    last = _batches(svc, d, 1)
+    total, ids = q.history_batch_ids(db, limit=2)
+    assert (total, ids) == (4, [last[0], wide])
+    rows = q.changes_in_batches(db, ids)
+    assert sorted({c.batch_id for c in rows}) == sorted(ids)
+    assert sum(1 for c in rows if c.batch_id == wide) == 3  # all of the wide batch
+    assert q.history_batch_ids(db, limit=2, offset=2) == (4, [one[1], one[0]])
+    assert q.history_batch_ids(db, limit=2, offset=9) == (4, [])
+    assert q.history_batch_ids(db, limit=5, actor="claude") == (1, [wide])
+    assert q.changes_in_batches(db, []) == []
+
+
+def test_undo_links_for_a_page_only_reads_its_batches(db, svc, make_device):
+    d = make_device(name="a")
+    b1, b2, b3 = _batches(svc, d, 3)
+    u3 = svc.undo("user", b3)
+    everything = q.undo_links(db)
+    assert everything == {u3: b3}
+    # The batch undone and the undo itself each see the link; unrelated batches do not.
+    assert q.undo_links(db, [b3]) == {u3: b3}
+    assert q.undo_links(db, [u3]) == {u3: b3}
+    assert q.undo_links(db, [b1, b2]) == {}
+    assert q.undo_links(db, []) == {}

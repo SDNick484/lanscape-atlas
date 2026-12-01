@@ -136,7 +136,7 @@ async def _call(c: Client, name: str, /, **args: Any) -> CallToolResult:
 
 
 async def _device_with_ip(c: Client) -> dict[str, Any]:
-    devices = _data(await _call(c, "list_devices", online=True, limit=200))
+    devices = _data(await _call(c, "list_devices", online=True, limit=200))["items"]
     found: dict[str, Any] = next(d for d in devices if d["ipv4"])
     return found
 
@@ -174,7 +174,7 @@ async def test_update_device_records_claude_actor(app: FastAPI) -> None:
         view = _data(await _call(client, "get_device", device_id=d["id"]))
         assert view["name"] == "Hall NAS"
         assert view["field_sources"]["name"][0] == "claude"
-        changes = _data(await _call(client, "recent_changes", actor="claude"))
+        changes = _data(await _call(client, "recent_changes", actor="claude"))["items"]
         assert changes and all(c["actor"] == "claude" for c in changes)
         assert changes[0]["batch_id"] == r["batch_id"] and changes[0]["new_value"] == "Hall NAS"
 
@@ -198,7 +198,7 @@ async def test_update_device_text_bounds(app: FastAPI) -> None:
 
 async def test_set_place_bounds_and_trim(app: FastAPI) -> None:
     async with _session(app) as client:
-        devices = _data(await _call(client, "list_devices", online=True, limit=200))
+        devices = _data(await _call(client, "list_devices", online=True, limit=200))["items"]
         a, b = devices[0]["id"], devices[1]["id"]
         _data(await _call(client, "set_place", device_id=a, place_name=" Office "))
         _data(await _call(client, "set_place", device_id=b, place_name="Office"))
@@ -260,7 +260,7 @@ async def test_no_secrets_in_any_tool_output(
             return r
 
         d = await _device_with_ip(c)
-        devices = _data(await call("list_devices", limit=200))
+        devices = _data(await call("list_devices", limit=200))["items"]
         other = next(x for x in devices if x["id"] != d["id"])
         view = _data(await call("get_device", device_id=d["id"]))
         await call("find_device", query=d["ipv4"])
@@ -296,7 +296,7 @@ async def test_claude_write_then_undo(app: FastAPI) -> None:
         assert u["batch_id"] > r["batch_id"]
         view = _data(await _call(client, "get_device", device_id=d["id"]))
         assert view["name"] == old and view["place"] == "Garage"
-        changes = _data(await _call(client, "recent_changes", limit=5))
+        changes = _data(await _call(client, "recent_changes", limit=5))["items"]
         assert changes[0]["batch_id"] == u["batch_id"] and changes[0]["actor"] == "claude"
         assert b["batch_id"] < r["batch_id"]
         again = await _call(client, "undo", batch_id=r["batch_id"])
@@ -342,15 +342,15 @@ async def test_errors_are_plain(app: FastAPI) -> None:
 
 async def test_list_devices_filters_and_caps(app: FastAPI) -> None:
     async with _session(app) as client:
-        all_ = _data(await _call(client, "list_devices", limit=1000))
+        all_ = _data(await _call(client, "list_devices", limit=1000))["items"]
         assert 40 <= len(all_) <= 200
-        page = _data(await _call(client, "list_devices", limit=2, offset=1))
+        page = _data(await _call(client, "list_devices", limit=2, offset=1))["items"]
         assert [x["id"] for x in page] == [x["id"] for x in all_[1:3]]
-        default = _data(await _call(client, "list_devices"))
+        default = _data(await _call(client, "list_devices"))["items"]
         assert len(default) == min(50, len(all_))
-        laptops = _data(await _call(client, "list_devices", q="office-laptop"))
+        laptops = _data(await _call(client, "list_devices", q="office-laptop"))["items"]
         assert len(laptops) == 2
-        assert len(_data(await _call(client, "recent_changes", limit=10_000))) <= 200
+        assert len(_data(await _call(client, "recent_changes", limit=10_000))["items"]) <= 200
 
 
 async def test_list_services_by_port(app: FastAPI) -> None:
@@ -364,7 +364,7 @@ async def test_list_services_by_port(app: FastAPI) -> None:
 
 async def test_claim_interface_via_mcp(app: FastAPI) -> None:
     async with _session(app) as client:
-        a, b = _data(await _call(client, "list_devices", q="office-laptop"))
+        a, b = _data(await _call(client, "list_devices", q="office-laptop"))["items"]
         iface = _data(await _call(client, "get_device", device_id=b["id"]))["interfaces"][0]["id"]
         r = _data(await _call(client, "claim_interface", interface_id=iface, device_id=a["id"]))
         assert r["batch_id"] > 0
@@ -465,7 +465,7 @@ def _round_trip(c: TestClient, path: str, **headers: str) -> None:
     assert r.status_code == 200, r.text
     names = {t["name"] for t in _json_body(r)["result"]["tools"]}
     assert names == EXPECTED
-    ip = c.get("/api/v1/devices", params={"online": "true"}, headers=headers).json()
+    ip = c.get("/api/v1/devices", params={"online": "true"}, headers=headers).json()["items"]
     ip = next(d for d in ip if d["ipv4"])
     r = _post(
         c,
@@ -894,7 +894,7 @@ async def test_forget_device_tool_is_claude_and_undoable(app: FastAPI) -> None:
         assert gone.is_error and _text(gone) == f"device {d['id']} not found"
         again = await _call(client, "forget_device", device_id=d["id"])
         assert again.is_error and _text(again) == f"device {d['id']} not found"
-        changes = _data(await _call(client, "recent_changes", limit=1))
+        changes = _data(await _call(client, "recent_changes", limit=1))["items"]
         assert changes[0]["batch_id"] == r["batch_id"] and changes[0]["actor"] == "claude"
         _data(await _call(client, "undo", batch_id=r["batch_id"]))
         view = _data(await _call(client, "get_device", device_id=d["id"]))
@@ -1167,3 +1167,28 @@ async def test_get_collector_status(app: FastAPI) -> None:
             "next_run_at": None,
         }
     ]
+
+
+async def test_list_tools_say_total_and_cursor(app: FastAPI) -> None:
+    async with _session(app) as client:
+        everything = _data(await _call(client, "list_devices", limit=200))
+        total = everything["total"]
+        assert total == len(everything["items"]) > 5 and everything["next_offset"] is None
+        cut = _data(await _call(client, "list_devices", limit=3))
+        assert cut["total"] == total and cut["next_offset"] == 3 and len(cut["items"]) == 3
+        rest = _data(await _call(client, "list_devices", limit=3, offset=cut["next_offset"]))
+        assert [d["id"] for d in rest["items"]] == [d["id"] for d in everything["items"][3:6]]
+        assert rest["offset"] == 3
+
+        # The cap still holds, and the envelope reports the limit actually used.
+        capped = _data(await _call(client, "list_devices", limit=10_000))
+        assert capped["limit"] == 200
+
+        for i in range(4):
+            _data(await _call(client, "update_device", device_id=1, fields={"notes": f"n{i}"}))
+        newest = _data(await _call(client, "recent_changes", limit=3))
+        assert len(newest["items"]) == 3 and newest["total"] >= 4
+        assert newest["next_before"] == newest["items"][-1]["id"]
+        older = _data(await _call(client, "recent_changes", limit=3, before=newest["next_before"]))
+        assert all(c["id"] < newest["next_before"] for c in older["items"])
+        assert older["total"] == newest["total"]
