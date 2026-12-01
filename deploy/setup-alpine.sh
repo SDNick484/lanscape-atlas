@@ -2023,14 +2023,19 @@ for row in rows:
     err = (row["last_error"] or "").replace("\n", " ")[:90]
     print(f"{row['name']:<14} {row['last_ok'] or '-':<27} {row['consecutive_failures']:<5} {err}")
 
-total = online = offset = 0
-while True:
+total = online = 0
+offset = 0
+while offset is not None:
     page = get(f"/api/v1/devices?limit=1000&offset={offset}")
-    total += len(page)
-    online += sum(1 for d in page if d.get("online"))
-    if len(page) < 1000:
-        break
-    offset += 1000
+    # /api/v1/devices returns {items, total, limit, offset, next_offset}. A --restore to a
+    # commit older than that runs this check against a version that returns a bare list.
+    items = page["items"] if isinstance(page, dict) else page
+    total += len(items)
+    online += sum(1 for d in items if d.get("online"))
+    if isinstance(page, dict):
+        offset = page.get("next_offset")
+    else:
+        offset = offset + 1000 if len(items) >= 1000 else None
 print(f"devices: {total} ({online} online)")
 if not ran:
     print(f"no collector completed a run since the start ({started or 'unknown'}) within {run_wait} s")
