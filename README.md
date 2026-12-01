@@ -36,6 +36,9 @@ ranges, not a real network.
   in the same process. The API description is at `/docs` (Swagger UI, served from the
   app, no CDN). The spec itself is `/api/openapi.json`, which needs the bearer token
   when `api_token` is set; `/docs` then asks for the token and keeps it in the page only.
+  Every `/api/v1` response is typed in that spec, so a client can be generated from it. The
+  only free-form fields are the ones that hold JSON of any shape: a change's `old_value` and
+  `new_value`, an interface's `hints`, and a drawn shape's `geometry`.
 - **Vendor lookup** from a local IEEE OUI file; no network call at lookup time.
 - **Floor plan** (Phase 2): upload a plan or start a blank one with real dimensions,
   set its scale, draw rooms, place devices. See below.

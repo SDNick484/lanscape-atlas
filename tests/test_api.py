@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -25,7 +26,10 @@ from lanscape_atlas.bluetooth.match import Identity
 from lanscape_atlas.config import Settings
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.service import NewShape, Placement, Service
+from lanscape_atlas.service import ble_queries as bq
 from lanscape_atlas.service import queries as q
+from lanscape_atlas.web import api as web_api
+from lanscape_atlas.web import ble_api
 from lanscape_atlas.web.app import create_app
 from test_ble_api import ADDR as BLE_ADDR
 from test_ble_api import SCANNER as BLE_SCANNER
@@ -1306,3 +1310,123 @@ def test_deep_scan_snapshot(app: FastAPI) -> None:
         _assert_snapshot(
             "w_deep_scan", c.post(f"/api/v1/devices/{_device_with_ip(c)['id']}/deep-scan")
         )
+
+
+# ------------------------------------------------------- typed responses
+
+
+def _is_untyped(schema: dict[str, Any]) -> bool:
+    """A schema that says nothing about its value: any, or an object of unnamed keys and any values.
+
+    ``anyOf`` with null and arrays are looked through; a ``$ref`` is typed by what it points to.
+    """
+    for key in ("anyOf", "oneOf", "allOf"):
+        if key in schema:
+            return any(_is_untyped(s) for s in schema[key] if s != {"type": "null"})
+    if "$ref" in schema or "const" in schema or "enum" in schema:
+        return False
+    kind = schema.get("type")
+    if kind is None:
+        return True
+    if kind == "array":
+        return _is_untyped(schema.get("items", {}))
+    return (
+        kind == "object"
+        and "properties" not in schema
+        and schema.get("additionalProperties", True) in (True, {})
+    )
+
+
+def _reachable_models(schemas: list[dict[str, Any]], spec: dict[str, Any]) -> dict[str, Any]:
+    """Every component schema reachable by ``$ref`` from the given response schemas."""
+    found: dict[str, Any] = {}
+    todo: list[Any] = list(schemas)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str):
+                name = ref.rsplit("/", 1)[1]
+                if name not in found:
+                    found[name] = spec["components"]["schemas"][name]
+                    todo.append(found[name])
+            todo.extend(v for v in node.values() if isinstance(v, dict | list))
+        elif isinstance(node, list):
+            todo.extend(node)
+    return found
+
+
+# Free-form by nature: JSON a collector or the owner wrote, shaped by a kind or a field.
+FREE_FORM_FIELDS = {
+    "InterfaceView.hints",
+    "ChangeView.old_value",
+    "ChangeView.new_value",
+    "ShapeView.geometry",
+}
+
+
+def test_no_response_schema_is_an_untyped_object(client: TestClient) -> None:
+    """Every route says what it returns: no bare ``object`` or ``{}``, at the top or inside."""
+    spec = client.get("/api/openapi.json").json()
+    schemas: list[dict[str, Any]] = []
+    for path, ops in spec["paths"].items():
+        for method, op in ops.items():
+            ok = [code for code in op["responses"] if code.startswith("2")]
+            assert ok, f"{method.upper()} {path} documents no success response"
+            for code in ok:
+                content = op["responses"][code].get("content", {})
+                assert "application/json" in content, f"{method.upper()} {path} {code}: no schema"
+                schema = content["application/json"]["schema"]
+                assert not _is_untyped(schema), f"{method.upper()} {path} {code}: untyped response"
+                schemas.append(schema)
+    assert len(schemas) >= 30
+    # Inside the models, only the fields that are free-form on purpose.
+    models = _reachable_models(schemas, spec)
+    found = {
+        f"{name}.{field}"
+        for name, body in models.items()
+        for field, sub in body.get("properties", {}).items()
+        if _is_untyped(sub)
+    }
+    assert found == FREE_FORM_FIELDS
+    assert not [n for n, b in models.items() if "properties" not in b and "oneOf" not in b]
+
+
+def test_models_mirror_the_query_dataclasses() -> None:
+    """A field added to a dataclass in ``service`` must reach the API on purpose, not by drift."""
+    pairs: list[tuple[Any, Any]] = [
+        (web_api.DeviceSummary, q.DeviceSummary),
+        (web_api.DeviceView, q.DeviceView),
+        (web_api.InterfaceView, q.InterfaceView),
+        (web_api.LeaseView, q.LeaseView),
+        (web_api.ServiceView, q.ServiceView),
+        (web_api.ChangeView, q.ChangeView),
+        (ble_api.LastHeard, bq.LastHeard),
+        (ble_api.FindRow, bq.FindRow),
+        (ble_api.ScannerView, bq.ScannerView),
+        (ble_api.HiddenView, bq.HiddenView),
+    ]
+    for model, dataclass in pairs:
+        assert list(model.model_fields) == [f.name for f in dataclasses.fields(dataclass)], (
+            model.__name__
+        )
+
+
+def test_every_response_field_is_required_except_heard(client: TestClient) -> None:
+    """Keys are always on the wire (null for no value); only ``heard`` can be absent."""
+    spec = client.get("/api/openapi.json").json()
+    schemas = [
+        content["application/json"]["schema"]
+        for ops in spec["paths"].values()
+        for op in ops.values()
+        for code, resp in op["responses"].items()
+        if code.startswith("2")
+        for content in [resp["content"]]
+    ]
+    optional = {
+        f"{name}.{field}"
+        for name, body in _reachable_models(schemas, spec).items()
+        for field in body.get("properties", {})
+        if field not in body.get("required", [])
+    }
+    assert optional == {"PlacedDevice.heard", "RoamingDevice.heard", "UnplacedDevice.heard"}

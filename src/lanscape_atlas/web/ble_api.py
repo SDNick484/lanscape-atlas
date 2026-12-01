@@ -1,8 +1,9 @@
 """Bluetooth JSON API under ``/api/v1``: find, candidates, claim, identities, scanners, hidden.
 
 Writes go through ``Service`` with ``actor="user"``. Bodies are strict (unknown
-fields rejected, ids not coerced). Errors are mapped by the app-level handlers in
-``app.py`` (NotFound 404, Invalid 422, UndoConflict 409).
+fields rejected, ids not coerced). Responses have models that describe, and do not change,
+the dicts the shared helpers (also used by MCP and the pages) build. Errors are mapped by
+the app-level handlers in ``app.py`` (NotFound 404, Invalid 422, UndoConflict 409).
 
 ``GET /ble/candidates``, ``POST /ble/claim`` and ``POST /ble/hide`` are ``async def``:
 the aggregator is not thread-safe and is only touched on the event loop; their DB work
@@ -30,6 +31,7 @@ from lanscape_atlas.clock import iso
 from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.service import Service
 from lanscape_atlas.service import ble_queries as bq
+from lanscape_atlas.web.topology import BatchResult, ResponseModel
 
 ACTOR = "user"
 
@@ -132,6 +134,78 @@ def hidden_dict(h: bq.HiddenView) -> dict[str, Any]:
     return {"id": h.id, "label": h.label, "hidden_at": h.hidden_at}
 
 
+class LastHeard(ResponseModel):
+    """The newest sighting of a device (``ble_queries.LastHeard``); ``at`` is ISO 8601 UTC."""
+
+    device_id: int
+    at: str
+    rssi: int
+    place_id: int | None
+    place_name: str | None
+    scanner_name: str | None
+    scanner_source: str
+
+
+class FindRow(ResponseModel):
+    """A claimed device with where it was last heard (``ble_queries.FindRow``)."""
+
+    device_id: int
+    name: str | None
+    type: str | None
+    last: LastHeard | None  # null when it has never been heard
+    badge: bq.Badge
+
+
+class BleCandidate(ResponseModel):
+    """An unclaimed Bluetooth identity heard lately (``aggregator.Candidate``)."""
+
+    identity: str  # the key to claim or hide it by, e.g. ``address:00:00:5e:00:53:01``
+    name: str | None
+    best_rssi: int
+    source: str  # the scanner that heard it best
+    first_heard: str  # ISO 8601 UTC
+    last_heard: str
+    adverts: int
+    typical_gap_s: float | None
+
+
+class CandidateList(ResponseModel):
+    connected: bool | None  # null when Home Assistant is not configured
+    min_rssi: int
+    weak_hidden: int  # candidates below ``min_rssi`` that are left out
+    candidates: list[BleCandidate]
+
+
+class ClaimResult(ResponseModel):
+    device_id: int
+    batch_id: int
+
+
+class HideResult(ResponseModel):
+    id: int  # the hidden entry, for ``DELETE /ble/hidden/{id}``
+    label: str
+    batch_id: int
+
+
+class HiddenView(ResponseModel):
+    id: int
+    label: str
+    hidden_at: str
+
+
+class ScannerView(ResponseModel):
+    """A Bluetooth scanner (``ble_queries.ScannerView``); ``last_seen`` is ISO 8601 UTC."""
+
+    id: int
+    source: str
+    name: str | None
+    device_id: int | None  # the device it is linked to, if any
+    device_name: str | None
+    place_name: str | None
+    last_seen: str
+    suggestions: list[int]  # device ids it could be linked to
+
+
 class NewDevice(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -166,11 +240,11 @@ class ScannerLinkBody(BaseModel):
 
 
 @router.get("/find")
-def find(request: Request, q: str | None = None) -> list[dict[str, Any]]:
+def find(request: Request, q: str | None = None) -> list[FindRow]:
     svc = _service(request)
     with svc.lock:
         rows = bq.find(svc.conn, q, now=svc.clock())
-    return [find_row_dict(r) for r in rows]
+    return [FindRow.model_validate(find_row_dict(r)) for r in rows]
 
 
 def candidates_payload(
@@ -194,16 +268,18 @@ def candidates_payload(
 
 
 @router.get("/ble/candidates")
-async def candidates(request: Request, include_weak: bool = False) -> dict[str, Any]:
-    return candidates_payload(
-        request.app.state.bluetooth,
-        min_rssi=request.app.state.settings.bluetooth.candidate_min_rssi,
-        include_weak=include_weak,
+async def candidates(request: Request, include_weak: bool = False) -> CandidateList:
+    return CandidateList.model_validate(
+        candidates_payload(
+            request.app.state.bluetooth,
+            min_rssi=request.app.state.settings.bluetooth.candidate_min_rssi,
+            include_weak=include_weak,
+        )
     )
 
 
 @router.post("/ble/claim")
-async def claim(request: Request, body: ClaimBody) -> dict[str, int]:
+async def claim(request: Request, body: ClaimBody) -> ClaimResult:
     svc = _service(request)
     identity = require_candidate(request.app.state.bluetooth, body.identity)
     new = body.new
@@ -216,42 +292,43 @@ async def claim(request: Request, body: ClaimBody) -> dict[str, int]:
             new_type=None if new is None else new.type,
         )
     )
-    return {"device_id": device_id, "batch_id": batch_id}
+    return ClaimResult(device_id=device_id, batch_id=batch_id)
 
 
 @router.delete("/ble/identities/{identity_id}")
-def unclaim(request: Request, identity_id: int) -> dict[str, int]:
-    return {"batch_id": _service(request).unclaim_ble(ACTOR, identity_id)}
+def unclaim(request: Request, identity_id: int) -> BatchResult:
+    return BatchResult(batch_id=_service(request).unclaim_ble(ACTOR, identity_id))
 
 
 @router.post("/ble/hide")
-async def hide(request: Request, body: HideBody) -> dict[str, Any]:
-    return await hide_candidate(
+async def hide(request: Request, body: HideBody) -> HideResult:
+    hidden = await hide_candidate(
         _service(request), request.app.state.bluetooth, ACTOR, body.identity
     )
+    return HideResult.model_validate(hidden)
 
 
 @router.get("/ble/hidden")
-def hidden(request: Request) -> list[dict[str, Any]]:
+def hidden(request: Request) -> list[HiddenView]:
     svc = _service(request)
     with svc.lock:
         views = bq.hidden(svc.conn)
-    return [hidden_dict(h) for h in views]
+    return [HiddenView.model_validate(hidden_dict(h)) for h in views]
 
 
 @router.delete("/ble/hidden/{hidden_id}")
-def unhide(request: Request, hidden_id: int) -> dict[str, int]:
-    return {"batch_id": _service(request).unhide_ble(ACTOR, hidden_id)}
+def unhide(request: Request, hidden_id: int) -> BatchResult:
+    return BatchResult(batch_id=_service(request).unhide_ble(ACTOR, hidden_id))
 
 
 @router.get("/ble/scanners")
-def scanners(request: Request) -> list[dict[str, Any]]:
+def scanners(request: Request) -> list[ScannerView]:
     svc = _service(request)
     with svc.lock:
         views = bq.scanners(svc.conn)
-    return [scanner_dict(s) for s in views]
+    return [ScannerView.model_validate(scanner_dict(s)) for s in views]
 
 
 @router.put("/ble/scanners/{scanner_id}/device")
-def link_scanner(request: Request, scanner_id: int, body: ScannerLinkBody) -> dict[str, int]:
-    return {"batch_id": _service(request).link_scanner(ACTOR, scanner_id, body.device_id)}
+def link_scanner(request: Request, scanner_id: int, body: ScannerLinkBody) -> BatchResult:
+    return BatchResult(batch_id=_service(request).link_scanner(ACTOR, scanner_id, body.device_id))
