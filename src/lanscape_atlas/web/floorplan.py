@@ -68,7 +68,7 @@ from lanscape_atlas.floorplan.image import (
 )
 from lanscape_atlas.service import NewShape, Service, ShapeEdit
 from lanscape_atlas.service import queries as q
-from lanscape_atlas.service.service import SHAPE_LABEL_MAX, SHAPES_MAX
+from lanscape_atlas.service.floorplan import SHAPE_LABEL_MAX, SHAPES_MAX
 from lanscape_atlas.web.floorplan_api import (
     STALE_MESSAGE,
     STALE_SHAPES_MESSAGE,

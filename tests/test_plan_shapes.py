@@ -27,7 +27,7 @@ from lanscape_atlas.service import (
     UndoConflict,
 )
 from lanscape_atlas.service import queries as q
-from lanscape_atlas.service.service import SHAPE_RULES, SHAPES_MAX
+from lanscape_atlas.service.floorplan import SHAPE_RULES, SHAPES_MAX
 
 A = "a" * 64
 
@@ -506,7 +506,7 @@ def test_bad_items_refused(svc: Any, plan: int) -> None:
 def test_cap_counts_existing_creates_and_deletes(
     svc: Any, db: Any, plan: int, monkeypatch: Any
 ) -> None:
-    monkeypatch.setattr("lanscape_atlas.service.service.SHAPES_MAX", 3)
+    monkeypatch.setattr("lanscape_atlas.service.floorplan.SHAPES_MAX", 3)
     _save(svc, creates=[NewShape("wall", WALL), NewShape("door", DOOR)])
     wall, door = _ids(db)
     before = dump_state(db)
