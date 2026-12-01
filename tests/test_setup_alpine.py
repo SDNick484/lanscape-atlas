@@ -19,6 +19,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tarfile
 import threading
 import tomllib
 from datetime import UTC, datetime, timedelta
@@ -27,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from lanscape_atlas.backup import create_backup
 from lanscape_atlas.config import load_settings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -919,11 +921,14 @@ def test_main_flow_does_network_and_build_steps_before_stopping_the_service() ->
         "acquire_lock",  # before anything is installed or changed
         "install_packages",
         "ensure_repo_access",
+        "select_backup",  # --restore: which archive, so which commit
         "checkout_code",  # git fetch
         "reexec_if_updated",
         "check_config_after_checkout",
+        "check_restore",  # --restore: the code must be able to open the backup
         "build_wheels",  # pip downloads and builds
         "stop_service",
+        "restore_data",  # --restore: the installed code restores, then the older is installed
         "install_app",
         "backup_db",
         "write_config",
@@ -1146,11 +1151,14 @@ STEPS = [
     "install_packages",
     "ensure_user",
     "ensure_repo_access",
+    "select_backup",
     "checkout_code",
     "reexec_if_updated",
     "check_config_after_checkout",
+    "check_restore",
     "build_wheels",
     "stop_service",
+    "restore_data",
     "install_app",
     "backup_db",
     "write_config",
@@ -1187,7 +1195,7 @@ def run_main(
             stubs.append(f'{name}() {{ echo "STEP {name}"; {extra}; }}')
     settings = [f"CONF='{conf}'", "CONF_CHOWN=0", f"SRC='{tmp_path / 'no-src'}'", *overrides]
     harness_dir = tmp_path / "harness" / "deploy"
-    harness_dir.mkdir(parents=True)
+    harness_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy(ROOT / "config.example.toml", harness_dir.parent / "config.example.toml")
     harness = harness_dir / "setup-alpine.sh"
     harness.write_text(head + "\n".join(stubs + settings) + "\n" + MAIN_MARKER + main)
@@ -1215,7 +1223,7 @@ def test_legacy_hand_edit_stops_before_the_service_is_stopped(tmp_path: Path) ->
     proc = run_main(tmp_path, BASE_ENV, conf, {"check_config_early", "check_config_after_checkout"})
     assert proc.returncode != 0
     ran = re.findall(r"^STEP (\w+)$", proc.stdout, re.M)
-    assert ran[-3:] == ["ensure_repo_access", "checkout_code", "reexec_if_updated"]
+    assert ran[-3:] == ["select_backup", "checkout_code", "reexec_if_updated"]
     for name in ("build_wheels", "stop_service", "install_app", "backup_db", "write_config"):
         assert name not in ran
     assert rc_calls(tmp_path) == []
@@ -2480,26 +2488,41 @@ def test_a_swapped_temp_file_is_not_written_through(
 
 
 BACKUP_STUBS = {"install_app": "CODE_INSTALLED=1; NEW_COMMIT=abc1234; OLD_COMMIT=0ld0000"}
+COMMIT_A = "a1" * 20
+COMMIT_B = "b2" * 20
+PLAN = "ab" * 32 + ".png"
+
+
+def service_user_overrides(data: Path) -> tuple[str, ...]:
+    """The service user is this user, and `lanscape-atlas` is this checkout's own CLI."""
+    return (
+        f"DATA_DIR='{data}'",
+        f"BACKUP_DIR='{data}/backups'",
+        f"SVC_USER='{ME}'",
+        f"SVC_GROUP='{MY_GROUP}'",
+        'as_service_user() { echo "AS $SVC_USER" >&2; sh -c "$1"; }',
+        "run_as_service_user() { as_service_user "
+        f"\"LANSCAPE_DATA_DIR='{data}' '{sys.executable}' -m lanscape_atlas.cli $1\"; }}",
+    )
 
 
 def backup_run(
-    shell: list[str], tmp_path: Path, data: Path, overrides: tuple[str, ...] = ()
+    shell: list[str],
+    tmp_path: Path,
+    data: Path,
+    overrides: tuple[str, ...] = (),
+    *args: str,
+    stubs: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """The real backup_db; as_service_user runs its command here, and says so."""
-    as_user = 'as_service_user() { echo "AS $SVC_USER" >&2; sh -c "$1"; }'
+    """The real backup_db, which runs the real `lanscape-atlas backup`."""
     return run_main(
         tmp_path,
         BASE_ENV,
         conf_path(tmp_path),
         {"backup_db"},
-        stub_extra=BACKUP_STUBS,
-        overrides=(
-            f"DATA_DIR='{data}'",
-            f"BACKUP_DIR='{data}/backups'",
-            f"SVC_USER='{ME}'",
-            as_user,
-            *overrides,
-        ),
+        *args,
+        stub_extra=stubs or BACKUP_STUBS,
+        overrides=(*service_user_overrides(data), *overrides),
         shell=tuple(shell),
     )
 
@@ -2513,35 +2536,118 @@ def make_db(data: Path) -> None:
     con.close()
 
 
+def archive_members(archive: Path) -> dict[str, bytes]:
+    with tarfile.open(archive) as tar:
+        return {m.name: tar.extractfile(m).read() for m in tar.getmembers()}  # type: ignore[union-attr]
+
+
 @pytest.mark.parametrize("shell", SHELLS)
-def test_database_backup_is_made_by_the_service_user(shell: list[str], tmp_path: Path) -> None:
+def test_upgrade_backup_holds_the_database_and_floor_plans_named_after_the_commit(
+    shell: list[str], tmp_path: Path
+) -> None:
     data = tmp_path / "var-lib"
     make_db(data)
-    old = data / "backups"
-    old.mkdir()
-    for i in range(4):  # older backups: two of them go (3 kept with the new one)
-        f = old / f"atlas-2020010{i}-000000-aaaaaaa.db"
+    (data / "floorplan").mkdir()
+    (data / "floorplan" / PLAN).write_bytes(b"png bytes")
+    stamp = tmp_path / "stamp"
+    stamp.write_text(COMMIT_A + "\n")  # what the previous run recorded after its migration
+    backups_dir = data / "backups"
+    backups_dir.mkdir()
+    for i in range(4):  # older upgrade backups: two of them go (3 kept with the new one)
+        (backups_dir / f"atlas-backup-2020010{i}-000000-{COMMIT_B}.tar.gz").write_text("")
+    mine = [
+        backups_dir / "atlas-backup-20200105-000000.tar.gz",  # made by hand: never pruned
+        backups_dir / "atlas-20200101-000000-aaaaaaa.db",  # made by an older script
+    ]
+    for f in mine:
         f.write_text("")
-        os.utime(f, (1_600_000_000 + i, 1_600_000_000 + i))
-    proc = backup_run(shell, tmp_path, data)
+    proc = backup_run(shell, tmp_path, data, (f"STAMP='{stamp}'",))
     assert proc.returncode == 0, proc.stderr
     assert f"AS {ME}" in proc.stderr
-    made = [p for p in old.iterdir() if p.name.endswith("-0ld0000.db")]
+    made = [p for p in backups_dir.iterdir() if p.name.endswith(f"-{COMMIT_A}.tar.gz")]
     assert len(made) == 1 and f"backed up to {made[0]}" in proc.stdout
+    assert re.fullmatch(rf"atlas-backup-\d{{8}}-\d{{6}}-{COMMIT_A}\.tar\.gz", made[0].name)
     assert stat.S_IMODE(made[0].stat().st_mode) == 0o600
-    assert sqlite3.connect(made[0]).execute("SELECT x FROM t").fetchone() == (42,)
-    assert sorted(p.name for p in old.iterdir()) == sorted(
-        [made[0].name, "atlas-20200102-000000-aaaaaaa.db", "atlas-20200103-000000-aaaaaaa.db"]
+    members = archive_members(made[0])
+    assert sorted(members) == sorted(["manifest.json", "atlas.db", f"floorplan/{PLAN}"])
+    assert members[f"floorplan/{PLAN}"] == b"png bytes"
+    snap = tmp_path / "snap.db"
+    snap.write_bytes(members["atlas.db"])
+    assert sqlite3.connect(snap).execute("SELECT x FROM t").fetchone() == (42,)
+    assert sorted(p.name for p in backups_dir.iterdir()) == sorted(
+        [
+            made[0].name,
+            f"atlas-backup-20200103-000000-{COMMIT_B}.tar.gz",
+            f"atlas-backup-20200102-000000-{COMMIT_B}.tar.gz",
+            *(f.name for f in mine),
+        ]
     )
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-def test_database_backup_creates_its_directory_0700(shell: list[str], tmp_path: Path) -> None:
+def test_upgrade_backup_creates_its_directory_0700_and_says_unknown_without_a_commit(
+    shell: list[str], tmp_path: Path
+) -> None:
     data = tmp_path / "var-lib"
     make_db(data)
-    proc = backup_run(shell, tmp_path, data)
+    proc = backup_run(shell, tmp_path, data, (f"STAMP='{tmp_path / 'no-stamp'}'",))
     assert proc.returncode == 0, proc.stderr
     assert stat.S_IMODE((data / "backups").stat().st_mode) == 0o700
+    assert [p.name for p in (data / "backups").iterdir()][0].endswith("-unknown.tar.gz")
+
+
+def test_upgrade_backup_falls_back_to_the_checkout_head_before_this_run(tmp_path: Path) -> None:
+    # No stamp file (an install from before it existed): the checkout's HEAD from before
+    # the run, which checkout_code recorded as OLD_COMMIT, is the commit that was deployed.
+    data = tmp_path / "var-lib"
+    make_db(data)
+    src = git_checkout(tmp_path, None)
+    head = subprocess.run(
+        ["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    stubs = {"install_app": f"CODE_INSTALLED=1; NEW_COMMIT=abc1234; OLD_COMMIT={head[:7]}"}
+    proc = backup_run(
+        ["sh"], tmp_path, data, (f"STAMP='{tmp_path / 'no-stamp'}'", f"SRC='{src}'"), stubs=stubs
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert [p.name for p in (data / "backups").iterdir()][0].endswith(f"-{head}.tar.gz")
+
+
+def test_upgrade_backup_is_skipped_when_the_code_did_not_change(tmp_path: Path) -> None:
+    data = tmp_path / "var-lib"
+    make_db(data)
+    proc = backup_run(["sh"], tmp_path, data, ("NEED_INSTALL=0",))
+    assert proc.returncode == 0, proc.stderr
+    assert "code unchanged; no backup needed" in proc.stdout
+    assert not (data / "backups").exists()
+
+
+def test_upgrade_backup_dry_run_changes_nothing(tmp_path: Path) -> None:
+    data = tmp_path / "var-lib"
+    make_db(data)
+    proc = backup_run(["sh"], tmp_path, data, (), "--dry-run")
+    assert proc.returncode == 0, proc.stderr
+    assert f"(dry-run) would: {RC} backup (database and floor plans) to {data}/backups" in (
+        proc.stdout
+    )
+    assert not (data / "backups").exists()
+
+
+def test_upgrade_without_a_database_takes_no_backup(tmp_path: Path) -> None:
+    data = tmp_path / "var-lib"
+    data.mkdir()
+    proc = backup_run(["sh"], tmp_path, data)
+    assert proc.returncode == 0, proc.stderr
+    assert "no database yet" in proc.stdout and not (data / "backups").exists()
+
+
+def test_a_failed_backup_stops_the_run_before_the_migration(tmp_path: Path) -> None:
+    data = tmp_path / "var-lib"
+    make_db(data)
+    proc = backup_run(["sh"], tmp_path, data, ("run_as_service_user() { return 1; }",))
+    assert proc.returncode == 1
+    assert "the backup (as " in proc.stderr and "nothing was migrated" in proc.stderr
+    assert "STEP migrate_db" not in proc.stdout
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -2573,4 +2679,453 @@ def test_readme_documents_the_symlink_rules_and_the_capabilities() -> None:
     text = " ".join((ROOT / "README.md").read_text().split())
     section = text[text.index("## Remote access and security") :]
     for needle in ("symbolic link", "file capabilities", "not tested on Alpine"):
+        assert needle in section, needle
+
+
+# ------------------------------------------------------------------ --restore (rollback)
+#
+# The real select_backup, check_restore and restore_data, with the real `lanscape-atlas
+# backup` and `restore` (this checkout's CLI, run by "the service user" = this user), and
+# the rest of the sequence stubbed or faked as above.
+
+
+def make_archive(data: Path, name: str, version: int | None = None) -> Path:
+    """A real backup archive of the data directory, as `lanscape-atlas backup` writes it."""
+    settings = load_settings(env={"LANSCAPE_DATA_DIR": str(data)})
+    if version is not None:
+        con = sqlite3.connect(data / "atlas.db")
+        con.execute(f"PRAGMA user_version = {version}")
+        con.commit()
+        con.close()
+    return create_backup(settings, data / "backups" / name, keep=0)
+
+
+def restore_main(
+    tmp_path: Path,
+    data: Path,
+    *args: str,
+    real: tuple[str, ...] = ("select_backup",),
+    stub_extra: dict[str, str] | None = None,
+    overrides: tuple[str, ...] = (),
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return run_upgrade(
+        tmp_path,
+        "--restore",
+        *args,
+        env=env or stateful_rc_service(tmp_path),
+        real=real,
+        stub_extra={"checkout_code": 'echo "REF=$REF"', **(stub_extra or {})},
+        overrides=(*service_user_overrides(data), f"VENV='{fake_venv(tmp_path)}'", *overrides),
+    )
+
+
+def two_archives(tmp_path: Path) -> tuple[Path, Path, Path]:
+    data = tmp_path / "var-lib"
+    make_db(data)
+    (data / "backups").mkdir()
+    old = make_archive(data, f"atlas-backup-20261101-000000-{COMMIT_A}.tar.gz")
+    new = make_archive(data, f"atlas-backup-20261102-000000-{COMMIT_B}.tar.gz")
+    return data, old, new
+
+
+def test_restore_defaults_to_the_newest_upgrade_backup_and_its_commit(tmp_path: Path) -> None:
+    data, _, new = two_archives(tmp_path)
+    make_archive(data, "atlas-backup-20261103-000000.tar.gz")  # newer, made by hand: no commit
+    proc = restore_main(tmp_path, data)
+    assert proc.returncode == 0, proc.stderr
+    assert f"backup: {new}" in proc.stdout
+    assert f"REF={COMMIT_B}" in proc.stdout
+    assert "deploying the commit it was made from" in proc.stdout
+
+
+def test_restore_takes_a_name_in_the_backup_directory_or_a_path(tmp_path: Path) -> None:
+    data, old, _ = two_archives(tmp_path)
+    proc = restore_main(tmp_path, data, old.name)
+    assert proc.returncode == 0, proc.stderr
+    assert f"backup: {old}" in proc.stdout and f"REF={COMMIT_A}" in proc.stdout
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    shutil.copy(old, elsewhere / old.name)
+    proc = restore_main(tmp_path, data, str(elsewhere / old.name))
+    assert proc.returncode == 0, proc.stderr
+    assert f"backup: {elsewhere / old.name}" in proc.stdout and f"REF={COMMIT_A}" in proc.stdout
+
+
+def test_restore_option_without_a_file_may_be_followed_by_another_option(tmp_path: Path) -> None:
+    data, _, new = two_archives(tmp_path)
+    proc = restore_main(tmp_path, data, "--dry-run")
+    assert proc.returncode == 0, proc.stderr
+    assert f"backup: {new}" in proc.stdout
+
+
+def test_restore_ref_replaces_the_commit_in_the_name(tmp_path: Path) -> None:
+    data, old, _ = two_archives(tmp_path)
+    proc = restore_main(tmp_path, data, old.name, "--ref", "v0.9.0")
+    assert proc.returncode == 0, proc.stderr
+    assert "REF=v0.9.0" in proc.stdout and "deploying v0.9.0 (--ref)" in proc.stdout
+
+
+def test_restore_of_an_archive_without_a_commit_needs_ref(tmp_path: Path) -> None:
+    data, _, _ = two_archives(tmp_path)
+    plain = make_archive(data, "atlas-backup-20261103-000000.tar.gz")
+    proc = restore_main(tmp_path, data, plain.name)
+    assert proc.returncode == 1
+    assert "has no commit" in proc.stderr and "--ref REF" in proc.stderr
+    assert "STEP checkout_code" not in proc.stdout and "STEP stop_service" not in proc.stdout
+    assert is_running(tmp_path)
+    proc = restore_main(tmp_path, data, plain.name, "--ref", COMMIT_A)
+    assert proc.returncode == 0, proc.stderr
+    assert f"REF={COMMIT_A}" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("atlas-backup-nothing.tar.gz", "is not a readable file"),
+        ("it's.tar.gz", "single quote"),
+    ],
+)
+def test_restore_refuses_a_missing_file_or_a_quote_in_the_path(
+    name: str, message: str, tmp_path: Path
+) -> None:
+    data, _, _ = two_archives(tmp_path)
+    proc = restore_main(tmp_path, data, name)
+    assert proc.returncode == 1 and message in proc.stderr
+    assert "STEP checkout_code" not in proc.stdout
+
+
+def test_restore_without_any_upgrade_backup_says_how_to_name_one(tmp_path: Path) -> None:
+    data = tmp_path / "var-lib"
+    make_db(data)
+    make_archive(data, "atlas-backup-20261103-000000.tar.gz")  # no commit in the name
+    proc = restore_main(tmp_path, data)
+    assert proc.returncode == 1
+    assert f"no backup from an upgrade in {data}/backups" in proc.stderr
+    assert "--restore FILE [--ref REF]" in proc.stderr
+    assert "STEP stop_service" not in proc.stdout
+
+
+def test_restore_dry_run_reports_and_changes_nothing(tmp_path: Path) -> None:
+    data, _, new = two_archives(tmp_path)
+    before = (data / "atlas.db").read_bytes()
+    proc = restore_main(tmp_path, data, "--dry-run", real=("select_backup", "restore_data"))
+    assert proc.returncode == 0, proc.stderr
+    assert f"(dry-run) would: {RC} restore {new} (as {ME})" in proc.stdout
+    assert (data / "atlas.db").read_bytes() == before
+    assert not list(data.glob("replaced-*"))
+    assert rc_calls(tmp_path) == [f"{RC} status"]  # stop_service only looks, on a dry run
+
+
+def test_restore_dry_run_with_no_backup_is_a_problem_not_a_stop(tmp_path: Path) -> None:
+    data = tmp_path / "var-lib"
+    data.mkdir()
+    proc = restore_main(tmp_path, data, "--dry-run")
+    assert proc.returncode == 1
+    assert "PROBLEM: no backup from an upgrade" in proc.stderr
+    assert "STEP checkout_code" in proc.stdout  # a dry run carries on and reports the rest
+
+
+def test_restore_puts_the_backup_data_back_and_keeps_what_it_replaced(tmp_path: Path) -> None:
+    data = tmp_path / "var-lib"
+    make_db(data)
+    (data / "floorplan").mkdir()
+    (data / "floorplan" / PLAN).write_bytes(b"old plan")
+    (data / "backups").mkdir()
+    make_archive(data, f"atlas-backup-20261101-000000-{COMMIT_A}.tar.gz")
+    # The upgrade that followed: a newer layout and a different plan.
+    con = sqlite3.connect(data / "atlas.db")
+    con.execute("UPDATE t SET x = 43")
+    con.execute("PRAGMA user_version = 99")
+    con.commit()
+    con.close()
+    (data / "floorplan" / PLAN).write_bytes(b"new plan")
+    proc = restore_main(tmp_path, data, real=("select_backup", "restore_data", "stop_service"))
+    assert proc.returncode == 0, proc.stderr
+    con = sqlite3.connect(data / "atlas.db")
+    assert con.execute("SELECT x FROM t").fetchone() == (42,)
+    assert con.execute("PRAGMA user_version").fetchone()[0] == 0
+    con.close()
+    assert (data / "floorplan" / PLAN).read_bytes() == b"old plan"
+    (replaced,) = data.glob("replaced-*")
+    assert (replaced / "floorplan" / PLAN).read_bytes() == b"new plan"
+    assert sqlite3.connect(replaced / "atlas.db").execute("SELECT x FROM t").fetchone() == (43,)
+    assert f"{RC} stop" in rc_calls(tmp_path)
+    assert f"the previous data was kept in {replaced}" in proc.stdout
+    assert f"floor plan dir {data}/floorplan (0750, {ME})" in proc.stdout  # as at install
+    assert stat.S_IMODE((data / "floorplan").stat().st_mode) == 0o750
+    assert f"restored {data / 'backups'}" in proc.stdout
+    assert "set REF=" in proc.stdout and "replaced-*" in proc.stdout  # the way forward again
+
+
+def test_restore_runs_before_the_older_code_is_installed(tmp_path: Path) -> None:
+    data, _, _ = two_archives(tmp_path)
+    proc = restore_main(
+        tmp_path,
+        data,
+        real=("select_backup", "restore_data", "stop_service"),
+        stub_extra={"install_app": 'echo "STEP install_app"; echo "restored=$DATA_RESTORED"'},
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.index("restored ") < proc.stdout.index("STEP install_app")
+    assert "restored=1" in proc.stdout
+
+
+def test_failed_run_after_the_restore_says_the_data_was_already_restored(tmp_path: Path) -> None:
+    data, _, new = two_archives(tmp_path)
+    proc = restore_main(
+        tmp_path,
+        data,
+        real=("select_backup", "restore_data", "stop_service"),
+        stub_extra=FAIL_INSTALL,
+    )
+    assert proc.returncode == 1
+    assert f"the data had already been restored from {new}" in proc.stderr
+    assert "replaced-*" in proc.stderr
+    assert STARTED_AGAIN in proc.stderr or NOT_STARTED in proc.stderr
+    assert list(data.glob("replaced-*"))  # nothing was thrown away
+
+
+def test_restore_of_a_damaged_archive_changes_nothing(tmp_path: Path) -> None:
+    data, _, new = two_archives(tmp_path)
+    new.write_bytes(b"not an archive")
+    before = (data / "atlas.db").read_bytes()
+    proc = restore_main(
+        tmp_path, data, new.name, "--ref", COMMIT_A, real=("select_backup", "restore_data")
+    )
+    assert proc.returncode == 1
+    assert "is not a readable backup archive" in proc.stderr
+    assert (data / "atlas.db").read_bytes() == before
+    assert not list(data.glob("replaced-*"))
+    assert "STEP install_app" not in proc.stdout
+
+
+def test_restore_without_an_installed_app_says_so(tmp_path: Path) -> None:
+    data, _, _ = two_archives(tmp_path)
+    proc = restore_main(
+        tmp_path,
+        data,
+        real=("select_backup", "restore_data", "stop_service"),
+        overrides=(f"VENV='{tmp_path / 'no-venv'}'", "run_as_service_user() { return 1; }"),
+    )
+    assert proc.returncode == 1
+    assert "to restore with; run this script without --restore first" in proc.stderr
+
+
+def test_restore_never_takes_a_new_backup_or_renders_config(tmp_path: Path) -> None:
+    data, _, _ = two_archives(tmp_path)
+    before = sorted(p.name for p in (data / "backups").iterdir())
+    proc = restore_main(
+        tmp_path,
+        data,
+        real=("select_backup", "backup_db", "write_config"),
+        overrides=(
+            'update_config() { echo "UPDATE_CONFIG"; }',
+            f"VENV='{fake_venv(tmp_path)}'",
+        ),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "Database backup" not in proc.stdout
+    assert sorted(p.name for p in (data / "backups").iterdir()) == before
+    assert "config.toml is left as it is" in proc.stdout
+    assert "UPDATE_CONFIG" not in proc.stdout
+    assert "app loads it: bind 127.0.0.1:8720" in proc.stdout  # still checked: by the old code
+
+
+def fake_venv(tmp_path: Path) -> Path:
+    """A virtualenv whose python is the test interpreter (the config check runs it)."""
+    venv = tmp_path / "fake-venv"
+    (venv / "bin").mkdir(parents=True, exist_ok=True)
+    python = venv / "bin" / "python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    app = venv / "bin" / RC
+    app.write_text("#!/bin/sh\n")  # only has to exist: the tests run this checkout's CLI instead
+    app.chmod(0o755)
+    return venv
+
+
+def test_an_upgrade_still_renders_config(tmp_path: Path) -> None:
+    data = tmp_path / "var-lib"
+    data.mkdir()
+    proc = run_upgrade(
+        tmp_path,
+        env=stateful_rc_service(tmp_path),
+        real=("write_config",),
+        overrides=(
+            *service_user_overrides(data),
+            'update_config() { echo "UPDATE_CONFIG"; }',
+            f"VENV='{fake_venv(tmp_path)}'",
+        ),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "UPDATE_CONFIG" in proc.stdout and "left as it is" not in proc.stdout
+
+
+def test_config_check_script_copes_with_an_older_settings_class(tmp_path: Path) -> None:
+    body = function_body("write_config")
+    assert 'getattr(s, "observation_retention_days"' in body
+
+
+# Archive schema against the commit's SCHEMA_VERSION, before the service is stopped.
+
+
+def check_restore_run(
+    tmp_path: Path, version: int, db_py: str | None
+) -> subprocess.CompletedProcess[str]:
+    data = tmp_path / "var-lib"
+    make_db(data)
+    (data / "backups").mkdir()
+    archive = make_archive(data, f"atlas-backup-20261101-000000-{COMMIT_A}.tar.gz", version)
+    src = tmp_path / "no-src"
+    if db_py is not None:
+        (src / "src" / "lanscape_atlas" / "store").mkdir(parents=True)
+        (src / "src" / "lanscape_atlas" / "store" / "db.py").write_text(db_py)
+    return restore_main(
+        tmp_path,
+        data,
+        str(archive),
+        real=("check_restore",),
+        stub_extra={"checkout_code": "NEW_COMMIT=abc1234"},
+        overrides=(f"RESTORE_FILE='{archive}'",),
+    )
+
+
+def test_restore_stops_before_the_service_when_the_code_is_older_than_the_backup(
+    tmp_path: Path,
+) -> None:
+    proc = check_restore_run(tmp_path, 9, "SCHEMA_VERSION = 7\n")
+    assert proc.returncode == 1
+    assert "schema version 9, but abc1234 supports only 7" in proc.stderr
+    assert "--ref" in proc.stderr and "nothing was changed" in proc.stderr
+    assert "STEP stop_service" not in proc.stdout
+    assert is_running(tmp_path)
+
+
+@pytest.mark.parametrize(("version", "text"), [(9, "up to 9"), (6, "up to 9")])
+def test_restore_goes_ahead_when_the_code_supports_the_backup(
+    version: int, text: str, tmp_path: Path
+) -> None:
+    proc = check_restore_run(tmp_path, version, "SCHEMA_VERSION = 9\n")
+    assert proc.returncode == 0, proc.stderr
+    assert f"the backup has schema version {version}; abc1234 supports {text}" in proc.stdout
+
+
+def test_restore_without_a_readable_schema_version_in_the_code_goes_ahead(tmp_path: Path) -> None:
+    proc = check_restore_run(tmp_path, 9, None)
+    assert proc.returncode == 0, proc.stderr
+    assert "could not be read, so it is not compared" in proc.stdout
+
+
+def test_restore_check_rejects_a_file_that_is_not_a_backup(tmp_path: Path) -> None:
+    data = tmp_path / "var-lib"
+    data.mkdir()
+    bad = data / "bad.tar.gz"
+    bad.write_bytes(b"nope")
+    proc = restore_main(
+        tmp_path,
+        data,
+        real=("check_restore",),
+        stub_extra={"checkout_code": "NEW_COMMIT=abc1234"},
+        overrides=(f"RESTORE_FILE='{bad}'",),
+    )
+    assert proc.returncode == 1 and "is not a readable lanscape-atlas backup" in proc.stderr
+
+
+# The older commit's own script and (maybe) no constraints.txt.
+
+
+def test_restore_carries_on_with_this_script_not_the_older_commits(tmp_path: Path) -> None:
+    older = tmp_path / "no-src" / "deploy" / "setup-alpine.sh"
+    older.parent.mkdir(parents=True)
+    older.write_text('#!/bin/sh\necho "OLD SCRIPT $*"\n')
+    data, _, _ = two_archives(tmp_path)
+    proc = restore_main(tmp_path, data, real=("select_backup", "reexec_if_updated"))
+    assert proc.returncode == 0, proc.stderr
+    assert "OLD SCRIPT" not in proc.stdout and "STEP check_config_after_checkout" in proc.stdout
+    # The same checkout in an upgrade does hand over to it.
+    proc = run_upgrade(tmp_path, env=stateful_rc_service(tmp_path), real=("reexec_if_updated",))
+    assert "OLD SCRIPT --env " in proc.stdout
+
+
+def run_restore_install(
+    tmp_path: Path, env: dict[str, str], *args: str
+) -> subprocess.CompletedProcess[str]:
+    prefix = tmp_path / "opt"
+    prefix.mkdir()
+    return run_upgrade(
+        tmp_path,
+        *args,
+        env=env,
+        real=("build_wheels", "install_app"),
+        stub_extra={"checkout_code": "NEW_FULL=abc1234abc1234; NEW_COMMIT=abc1234"},
+        overrides=(f"PREFIX='{prefix}'", f"VENV='{prefix}/venv'", f"STAMP='{prefix}/.stamp'"),
+    )
+
+
+def test_restore_to_a_commit_without_constraints_installs_unpinned_and_says_so(
+    tmp_path: Path,
+) -> None:
+    env = stateful_rc_service(tmp_path)
+    fake_python_and_pip(tmp_path, env, constraints=False)
+    proc = run_restore_install(tmp_path, env, "--restore")
+    assert proc.returncode == 0, proc.stderr
+    assert "has no constraints.txt (it is older than the pinned dependencies)" in proc.stderr
+    assert "unpinned" in proc.stderr
+    log = rc_calls(tmp_path)
+    pips = [c for c in log if c.startswith("pip ")]
+    assert [c.split()[1] for c in pips] == ["wheel", "install", "install"]
+    for command in pips:
+        assert " -c " not in command and "constraints" not in command
+        assert "--upgrade" not in command
+    wheel = next(c for c in log if c.startswith("pip wheel"))
+    assert "--prefer-binary --wheel-dir " in wheel  # nothing is left in the gap
+
+
+def test_restore_to_a_commit_with_constraints_still_pins(tmp_path: Path) -> None:
+    env = stateful_rc_service(tmp_path)
+    fake_python_and_pip(tmp_path, env)
+    proc = run_restore_install(tmp_path, env, "--restore")
+    assert proc.returncode == 0, proc.stderr
+    assert "no constraints.txt" not in proc.stderr
+    pins = f"-c {tmp_path / 'no-src' / 'constraints.txt'} "
+    assert all(pins in c for c in rc_calls(tmp_path) if c.startswith("pip "))
+
+
+def test_an_upgrade_without_constraints_still_refuses(tmp_path: Path) -> None:
+    env = stateful_rc_service(tmp_path)
+    fake_python_and_pip(tmp_path, env, constraints=False)
+    proc = run_restore_install(tmp_path, env)
+    assert proc.returncode == 1 and "constraints.txt is missing" in proc.stderr
+
+
+def test_main_sequence_runs_the_restore_steps_in_the_right_places() -> None:
+    main = SCRIPT.read_text().split(MAIN_MARKER, 1)[1]
+    calls = [line.strip() for line in main.splitlines() if re.fullmatch(r"[a-z_]+", line.strip())]
+    assert calls.index("select_backup") < calls.index("checkout_code")  # it names the commit
+    assert calls.index("check_restore") < calls.index("stop_service")  # before anything stops
+    assert calls.index("stop_service") < calls.index("restore_data") < calls.index("install_app")
+    assert calls.index("install_app") < calls.index("backup_db") < calls.index("migrate_db")
+
+
+def test_help_documents_restore() -> None:
+    proc = run(["sh"], "--help")
+    assert "--restore [FILE]" in proc.stdout and "--ref" in proc.stdout
+
+
+def test_readme_documents_upgrade_and_rollback() -> None:
+    text = " ".join((ROOT / "README.md").read_text().split())
+    section = text[text.index("### Upgrade and rollback") :]
+    section = section[: section.index("### Commands")]
+    for needle in (
+        "setup-alpine.sh --restore",
+        "--restore FILE",
+        "--ref",
+        "atlas-backup-",
+        "replaced-",
+        "schema",
+        "constraints.txt",
+        "config.toml",
+        "not tested on Alpine",
+    ):
         assert needle in section, needle

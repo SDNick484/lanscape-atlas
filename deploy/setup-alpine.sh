@@ -19,7 +19,8 @@
 #      pinned in constraints.txt (the set CI tested)
 #   5. STOP the service (a crashed one is reset with `rc-service zap`)
 #   6. pip install from the wheelhouse (no network; the virtualenv is rebuilt when it was
-#      made by another Python minor version or has no working pip), database backup,
+#      made by another Python minor version or has no working pip), backup of the database
+#      and floor plans (`lanscape-atlas backup`, named after the commit being replaced),
 #      config.toml, migrate, init script, logrotate and the weekly update-oui job
 #   7. START the service, then update-oui (network, never fatal) and the smoke test, which
 #      needs a collector run that finished after this start
@@ -30,6 +31,28 @@
 #   sh setup-alpine.sh --dry-run     inspect and report; change nothing
 #   sh setup-alpine.sh               install / upgrade
 #   sh setup-alpine.sh --ref v0.2.0  deploy a tag, branch or commit instead of main
+#   sh setup-alpine.sh --restore     roll back: the newest pre-upgrade backup and the commit
+#                                    it was made from (see "Rollback" below)
+#   sh setup-alpine.sh --restore FILE [--ref REF]
+#                                    a named backup (a name in $BACKUP_DIR, or a path)
+#
+# Rollback (--restore). Each upgrade that changes the code first takes a backup,
+# $BACKUP_DIR/atlas-backup-<UTC time>-<40-digit commit>.tar.gz: the database and the floor
+# plan images, named after the commit that was deployed and migrated that data (`unknown`
+# when none is recorded). The newest $BACKUPS_KEPT of those are kept; other archives in the
+# directory are never touched. --restore runs the same sequence as an upgrade, with these
+# differences:
+#   - the target is the commit in the backup's name (--ref overrides it, and is needed for
+#     an archive without one); the checkout is not followed by a re-exec, because the script
+#     that came with an older commit knows nothing of --restore;
+#   - after the service is stopped, the data is restored with the INSTALLED `lanscape-atlas
+#     restore` (an older commit may not have that command), and only then is the older code
+#     installed. The data it replaces is moved to $DATA_DIR/replaced-<time>/, not deleted;
+#   - no new backup is taken and config.toml is left as it is (not rendered again);
+#   - a commit without constraints.txt (older than the pinned dependencies) is installed
+#     without it, with a warning.
+# Network is needed for the same reason as an upgrade: the older code is built into wheels
+# before the service is stopped, so a failure there leaves the service running.
 #
 # Settings come from a root-owned, mode 0600 env file (default
 # /etc/lanscape-atlas/setup.env); see deploy/setup.env.example. That file holds
@@ -44,6 +67,7 @@
 #   /opt/lanscape-atlas/{src,venv}          code (root-owned, read-only to the service)
 #   /etc/lanscape-atlas/                    setup.env, deploy key, known_hosts (root, 0700)
 #   /var/lib/lanscape-atlas/                data, config.toml (lanscape, 0700/0600), backups/,
+#                                           replaced-<time>/ (the data a --restore moved aside),
 #                                           config.toml.YYYYmmdd-HHMMSS (config backups)
 #                                           The service user owns this directory and can put a
 #                                           symbolic link anywhere in it, so root never follows
@@ -79,6 +103,11 @@ DATA_DIR=/var/lib/$APP
 CONF=$DATA_DIR/config.toml
 BACKUP_DIR=$DATA_DIR/backups
 BACKUPS_KEPT=3
+# The archives this script makes (`lanscape-atlas backup`, with the commit added to the name);
+# it prunes only those, never a backup you made, and --restore takes the newest one that
+# names a commit.
+UPGRADE_NAME_RE='^atlas-backup-[0-9]{8}-[0-9]{6}-([0-9a-f]{40}|unknown)\.tar\.gz$'
+RECORDED_NAME_RE='^atlas-backup-[0-9]{8}-[0-9]{6}-[0-9a-f]{40}\.tar\.gz$'
 CONFIG_BACKUPS_KEPT=5
 # render_config exits with this status when the existing config.toml was edited by hand.
 HAND_EDITED_RC=3
@@ -99,6 +128,15 @@ MIN_OPENRC="0.45"
 SMOKE_RUN_WAIT_S=150
 
 DRY_RUN=0
+# upgrade (install or upgrade) or restore (--restore).
+MODE=upgrade
+RESTORE_ARG=""
+# The backup archive and the commit a --restore goes back to (select_backup).
+RESTORE_FILE=""
+# 1 once `lanscape-atlas restore` replaced the data (on_exit says so if the run then fails).
+DATA_RESTORED=0
+# Empty when the checkout has no constraints.txt (only a --restore accepts that).
+PINNED=1
 ENV_FILE=$DEFAULT_ENV_FILE
 REF_ARG=""
 RENDER_OUT=""
@@ -216,6 +254,9 @@ restart_after_failure() {
 	else
 		what="a virtualenv that was being updated when the run failed and may be incomplete"
 	fi
+	if [ "$DATA_RESTORED" = 1 ]; then
+		warn "the data had already been restored from $RESTORE_FILE (the data it replaced is in $DATA_DIR/replaced-*); code newer than that backup migrates it forward again when it starts"
+	fi
 	if [ "$MIGRATE_STARTED" = 1 ]; then
 		warn "the database migration had started: the database may already be in the new layout, and the code being started may not match it (backups: $BACKUP_DIR)"
 	fi
@@ -300,12 +341,18 @@ trap 'exit 143' TERM
 usage() {
 	cat <<EOF
 Usage: sh setup-alpine.sh [--dry-run] [--env FILE] [--ref REF] [--discard-config-edits]
+                          [--restore [FILE]]
 
   --dry-run    inspect the system and report what would change; change nothing
   --env FILE   settings file (default $DEFAULT_ENV_FILE, root-owned, mode 0600)
   --ref REF    branch, tag or commit to deploy (default: REF from the env file, else main)
   --discard-config-edits
                overwrite config.toml even if it was edited by hand (a backup is kept)
+  --restore [FILE]
+               roll back: restore a backup of the database and floor plans and deploy the
+               commit it was made from. FILE is a name in $BACKUP_DIR or a path;
+               default: the newest backup an upgrade made. An archive whose name has no
+               commit needs --ref. The data it replaces is kept in $DATA_DIR/replaced-*.
   -h, --help   show this help
 EOF
 }
@@ -346,6 +393,16 @@ while [ $# -gt 0 ]; do
 		shift
 		;;
 	--discard-config-edits) DISCARD_CONFIG_EDITS=1 ;;
+	--restore)
+		MODE=restore
+		case ${2:-} in
+		'' | -*) ;;
+		*)
+			RESTORE_ARG=$2
+			shift
+			;;
+		esac
+		;;
 	-h | --help)
 		usage
 		exit 0
@@ -872,6 +929,7 @@ checksum_state() {
 # so update_config checks it later.) The keys are listed against the current
 # checkout's config.example.toml when there is one.
 check_config_early() {
+	[ "$MODE" = upgrade ] || return 0 # --restore leaves config.toml as it is
 	refuse_link "$CONF" "read or replace"
 	[ ! -L "$CONF" ] || return 0 # --dry-run: reported
 	[ -f "$CONF" ] && [ -r "$CONF" ] || return 0
@@ -1060,6 +1118,7 @@ update_config() {
 # render problems are left to write_config. --dry-run: write_config does this check.
 check_config_after_checkout() {
 	[ "$DRY_RUN" = 0 ] || return 0
+	[ "$MODE" = upgrade ] || return 0
 	refuse_link "$CONF" "read or replace"
 	[ -f "$CONF" ] || return 0
 	[ "$DISCARD_CONFIG_EDITS" = 0 ] || return 0
@@ -1393,6 +1452,9 @@ checkout_code() {
 # script starts again from the top; LANSCAPE_SETUP_* carry what it cannot find out again.
 reexec_if_updated() {
 	[ "$DRY_RUN" = 0 ] || return 0
+	# An older commit's script knows nothing of --restore (or of what the newer code
+	# needs): a rollback carries on with this one.
+	[ "$MODE" = upgrade ] || return 0
 	[ -z "${LANSCAPE_SETUP_REEXEC:-}" ] || return 0
 	new_script=$SRC/deploy/setup-alpine.sh
 	[ -f "$new_script" ] || return 0
@@ -1440,13 +1502,19 @@ APP_WHEEL=""
 # newer one that is source-only. -c constraints.txt (from the checkout) pins every
 # dependency to the version CI tested, so what runs here is what the tests ran on and a
 # rebuilt virtualenv gets the same set; regenerating that file is how dependencies move.
+# Only a --restore to a commit that has no constraints.txt goes without it (PINNED empty).
 build_wheels() {
 	step "Wheels (network; the service is not stopped yet)"
 	if [ "$DRY_RUN" = 1 ]; then
 		note "(dry-run) would: pip wheel $SRC and its dependencies into a temporary wheelhouse"
 		return 0
 	fi
-	[ -f "$SRC/constraints.txt" ] || die "$SRC/constraints.txt is missing (the tested dependency versions)"
+	if [ ! -f "$SRC/constraints.txt" ]; then
+		[ "$MODE" = restore ] || die "$SRC/constraints.txt is missing (the tested dependency versions)"
+		# A commit older than the pinned dependencies was always installed this way.
+		PINNED=""
+		warn "$REF has no constraints.txt (it is older than the pinned dependencies): its dependencies are installed unpinned, at the newest versions its pyproject.toml allows; that set was never tested with it"
+	fi
 	stamped=""
 	[ ! -f "$STAMP" ] || stamped=$(cat "$STAMP")
 	if [ "$stamped" = "$NEW_FULL" ] && venv_ok; then
@@ -1462,7 +1530,7 @@ build_wheels() {
 	if ! {
 		python3 -m venv "$WORK_DIR/venv" &&
 			"$WORK_DIR/venv/bin/pip" wheel --quiet --disable-pip-version-check --no-input \
-				--prefer-binary -c "$SRC/constraints.txt" --wheel-dir "$WHEELHOUSE" "$SRC"
+				--prefer-binary ${PINNED:+-c "$SRC/constraints.txt"} --wheel-dir "$WHEELHOUSE" "$SRC"
 	} >"$pip_log" 2>&1; then
 		tail -n 40 "$pip_log" >&2
 		die "pip wheel failed (output above); the installed version was not changed"
@@ -1503,9 +1571,9 @@ install_app() {
 	note "pip install from the wheelhouse (dependencies, then the app itself)"
 	if ! {
 		"$VENV/bin/pip" install --quiet --disable-pip-version-check --no-input \
-			--no-index -c "$SRC/constraints.txt" --find-links "$WHEELHOUSE" "$APP_WHEEL" &&
+			--no-index ${PINNED:+-c "$SRC/constraints.txt"} --find-links "$WHEELHOUSE" "$APP_WHEEL" &&
 			"$VENV/bin/pip" install --quiet --disable-pip-version-check --no-input \
-				--no-index -c "$SRC/constraints.txt" --force-reinstall --no-deps "$APP_WHEEL"
+				--no-index ${PINNED:+-c "$SRC/constraints.txt"} --force-reinstall --no-deps "$APP_WHEEL"
 	} >"$pip_log" 2>&1; then
 		tail -n 40 "$pip_log" >&2
 		rm -f "$pip_log"
@@ -1515,12 +1583,39 @@ install_app() {
 	INSTALL_DONE=1
 }
 
-# The copy is made by the service user, never by root: the database, its -wal/-shm/
-# -journal files and $BACKUP_DIR are all in $DATA_DIR, where the service user could
-# plant a symbolic link for root to open, write or chown. The backups were always the
-# service user's (0600); now they are also written by it. (Issue #47 replaces the
-# python below with `lanscape-atlas backup`; it stays the service user's job.)
+# list_backups REGEX: the names in $BACKUP_DIR that match REGEX, newest first (the names
+# start with a UTC time). The directory is listed by the service user: it owns it and can
+# plant anything there, so root never reads it. Names are text here and nothing else.
+list_backups() {
+	{ as_service_user "ls -1 '$BACKUP_DIR' 2>/dev/null" || true; } | grep -E "$1" | sort -r
+}
+
+# The full commit that was deployed (and migrated the data) before this run: what the
+# stamp file says, else the checkout's HEAD from before the run, else "unknown".
+deployed_commit() {
+	c=""
+	[ ! -f "$STAMP" ] || c=$(cat "$STAMP")
+	if [ "${#c}" != 40 ]; then
+		c=""
+		if [ -n "$OLD_COMMIT" ] && [ "$OLD_COMMIT" != none ]; then
+			c=$(git -C "$SRC" rev-parse --verify --quiet "$OLD_COMMIT^{commit}" 2>/dev/null) || c=""
+		fi
+	fi
+	case $c in
+	*[!0-9a-f]*) c="" ;;
+	esac
+	[ "${#c}" = 40 ] || c=unknown
+	printf '%s\n' "$c"
+}
+
+# Before the migration: `lanscape-atlas backup` (the database and the floor plan images in
+# one archive), made by the service user, never by root: the database, its -wal/-shm/
+# -journal files, the floor plans and $BACKUP_DIR are all in $DATA_DIR, where the service
+# user could plant a symbolic link for root to open, write or chown. The archive's name
+# carries the commit that was deployed until now, which is what --restore deploys again.
+# The newest $BACKUPS_KEPT archives named that way are kept; backups you made are not.
 backup_db() {
+	[ "$MODE" = upgrade ] || return 0 # a restore moves the current data aside instead
 	step "Database backup"
 	db=$DATA_DIR/atlas.db
 	if [ ! -f "$db" ]; then
@@ -1529,7 +1624,7 @@ backup_db() {
 	fi
 	if [ "$DRY_RUN" = 1 ]; then
 		refuse_link "$BACKUP_DIR" "write database backups into"
-		note "(dry-run) would: back up $db to $BACKUP_DIR as $SVC_USER if the code changed (keep $BACKUPS_KEPT)"
+		note "(dry-run) would: $APP backup (database and floor plans) to $BACKUP_DIR as $SVC_USER if the code changed (keep $BACKUPS_KEPT)"
 		return 0
 	fi
 	if [ "$NEED_INSTALL" = 0 ]; then
@@ -1537,47 +1632,133 @@ backup_db() {
 		return 0
 	fi
 	refuse_link "$BACKUP_DIR" "write database backups into"
-	backup_py=$RUN_TMP/backup-db.py
-	cat >"$backup_py" <<'PY'
-import os
-import sqlite3
-import sys
+	name=atlas-backup-$(date -u +%Y%m%d-%H%M%S)-$(deployed_commit).tar.gz
+	run_as_service_user "backup --out '$BACKUP_DIR/$name' --keep 0" >/dev/null ||
+		die "the backup (as $SVC_USER) failed; nothing was migrated"
+	note "backed up to $BACKUP_DIR/$name"
+	list_backups "$UPGRADE_NAME_RE" | tail -n +$((BACKUPS_KEPT + 1)) | while IFS= read -r old; do
+		as_service_user "rm -f -- '$BACKUP_DIR/$old'"
+	done
+}
 
-db, backup_dir, name, kept = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-try:
-    os.mkdir(backup_dir, 0o700)
-except FileExistsError:
-    pass
-dest = os.path.join(backup_dir, name)
-os.close(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
-src = sqlite3.connect(db)
-dst = sqlite3.connect(dest)
-src.backup(dst)
-dst.close()
-src.close()
-ours = [
-    e for e in os.scandir(backup_dir)
-    if e.name.startswith("atlas-") and e.name.endswith(".db") and e.is_file(follow_symlinks=False)
-]
-ours.sort(key=lambda e: e.stat(follow_symlinks=False).st_mtime, reverse=True)
-for old in ours[kept:]:
-    os.unlink(old.path)
-print(dest)
+# --restore, first step: which archive, and so which commit. FILE is a name in $BACKUP_DIR
+# or a path; without it, the newest archive an upgrade made. The commit is the one in the
+# name; --ref replaces it, and an archive without one needs --ref.
+select_backup() {
+	[ "$MODE" = restore ] || return 0
+	step "Backup to restore"
+	refuse_link "$BACKUP_DIR" "read backups from"
+	if [ -n "$RESTORE_ARG" ]; then
+		case $RESTORE_ARG in
+		*"'"*) problem "the backup path must not contain a single quote" ;;
+		/*) RESTORE_FILE=$RESTORE_ARG ;;
+		*/*) RESTORE_FILE=$(pwd)/$RESTORE_ARG ;;
+		*) RESTORE_FILE=$BACKUP_DIR/$RESTORE_ARG ;;
+		esac
+	else
+		newest=$(list_backups "$RECORDED_NAME_RE" | head -n 1)
+		if [ -z "$newest" ]; then
+			problem "no backup from an upgrade in $BACKUP_DIR; name one: --restore FILE [--ref REF]"
+			return 0
+		fi
+		RESTORE_FILE=$BACKUP_DIR/$newest
+	fi
+	[ -n "$RESTORE_FILE" ] || return 0
+	if ! as_service_user "test -f '$RESTORE_FILE' && test -r '$RESTORE_FILE'"; then
+		problem "$RESTORE_FILE is not a readable file for $SVC_USER (put it in $BACKUP_DIR, or make it readable)"
+		return 0
+	fi
+	note "backup: $RESTORE_FILE"
+	if [ -n "$REF_ARG" ]; then
+		note "deploying $REF_ARG (--ref)"
+		return 0
+	fi
+	stem=${RESTORE_FILE##*/}
+	stem=${stem%.tar.gz}
+	stem=${stem##*-}
+	case $stem in
+	*[!0-9a-f]*) stem="" ;;
+	esac
+	if [ "${#stem}" != 40 ]; then
+		problem "the name of $RESTORE_FILE has no commit: name the version that wrote it with --ref REF (a tag or commit)"
+		return 0
+	fi
+	REF=$stem
+	note "deploying the commit it was made from: $REF"
+}
+
+# --restore, after the checkout and before anything is stopped: the commit being deployed
+# must be able to open the backup. A backup from a newer schema than that code supports
+# would be refused by its `migrate` with the data already replaced. Names the two versions.
+check_restore() {
+	[ "$MODE" = restore ] || return 0
+	[ "$DRY_RUN" = 0 ] || return 0
+	step "Restore check"
+	check_py=$RUN_TMP/backup-schema.py
+	cat >"$check_py" <<'PY'
+import json
+import sys
+import tarfile
+
+with tarfile.open(sys.argv[1], "r:gz") as tar:
+    member = tar.extractfile("manifest.json")
+    assert member is not None
+    print(int(json.load(member)["schema_version"]))
 PY
-	chmod 0644 "$backup_py"
-	name=atlas-$(date -u +%Y%m%d-%H%M%S)-${OLD_COMMIT:-none}.db
+	chmod 0644 "$check_py"
 	python=$(command -v python3)
-	dest=$(as_service_user "umask 077; '$python' -I '$backup_py' '$db' '$BACKUP_DIR' '$name' $BACKUPS_KEPT") ||
-		die "the database backup (as $SVC_USER) failed; nothing was migrated"
-	rm -f "$backup_py"
-	note "backed up to $dest"
+	have=$(as_service_user "'$python' -I '$check_py' '$RESTORE_FILE'") ||
+		die "$RESTORE_FILE is not a readable lanscape-atlas backup"
+	rm -f "$check_py"
+	want=""
+	if [ -f "$SRC/src/lanscape_atlas/store/db.py" ]; then
+		want=$(sed -n 's/^SCHEMA_VERSION[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
+			"$SRC/src/lanscape_atlas/store/db.py" | head -n 1)
+	fi
+	if ! is_uint "$have"; then
+		die "$RESTORE_FILE has no usable schema version"
+	elif ! is_uint "$want"; then
+		note "the backup has schema version $have; the schema version of $NEW_COMMIT could not be read, so it is not compared"
+	elif [ "$have" -gt "$want" ]; then
+		die "the backup has schema version $have, but $NEW_COMMIT supports only $want and would refuse to open it; nothing was changed. Name the commit that wrote it with --ref"
+	else
+		note "the backup has schema version $have; $NEW_COMMIT supports up to $want"
+	fi
+}
+
+# --restore, after the stop and before the older code is installed: the INSTALLED
+# `lanscape-atlas restore` replaces the data (an older commit may not have that command,
+# and this way the data is back before any other change). It checks the archive end to
+# end first and moves the data it replaces, the floor plans included, to
+# $DATA_DIR/replaced-<time>/.
+restore_data() {
+	[ "$MODE" = restore ] || return 0
+	step "Restore data"
+	if [ "$DRY_RUN" = 1 ]; then
+		note "(dry-run) would: $APP restore $RESTORE_FILE (as $SVC_USER); the data it replaces is moved to $DATA_DIR/replaced-<time>/"
+		return 0
+	fi
+	[ -x "$VENV/bin/$APP" ] ||
+		die "no installed $APP ($VENV/bin/$APP) to restore with; run this script without --restore first, then again with it"
+	refuse_link "$BACKUP_DIR" "read backups from"
+	msg=$(run_as_service_user "restore '$RESTORE_FILE'") ||
+		die "the restore failed (see above); nothing was replaced unless it says so"
+	DATA_RESTORED=1
+	note "$msg"
+	make_data_dirs # the restored floorplan/ directory is made 0700; give it the install's mode
 }
 
 write_config() {
 	step "Configuration"
-	example=$SRC/config.example.toml
-	[ -f "$example" ] || example=$SCRIPT_DIR/../config.example.toml
-	update_config "$example"
+	if [ "$MODE" = restore ]; then
+		# Not rendered again: setup.env was written for the newer code, and the older
+		# one may not know every key the current example has.
+		note "config.toml is left as it is"
+	else
+		example=$SRC/config.example.toml
+		[ -f "$example" ] || example=$SCRIPT_DIR/../config.example.toml
+		update_config "$example"
+	fi
 	[ "$DRY_RUN" = 0 ] || return 0
 	# Load it exactly as the service will: as the service user, through the app's own parser.
 	check_py=$RUN_TMP/check-config.py
@@ -1586,20 +1767,20 @@ from lanscape_atlas.config import load_settings
 
 s = load_settings()
 print(
-    "bind %s:%d, token %s, router %s, retention %dd"
+    "bind %s:%d, token %s, router %s, retention %sd"
     % (
         s.bind_host,
         s.bind_port,
         "set" if s.api_token else "unset",
         "on" if s.router else "off",
-        s.observation_retention_days,
+        getattr(s, "observation_retention_days", "?"),  # an older version may lack it
     )
 )
 PY
 	chmod 0644 "$check_py"
-	check=$(su -s /bin/sh "$SVC_USER" -c "LANSCAPE_DATA_DIR='$DATA_DIR' '$VENV/bin/python' -I '$check_py'") || {
+	check=$(as_service_user "LANSCAPE_DATA_DIR='$DATA_DIR' '$VENV/bin/python' -I '$check_py'") || {
 		rm -f "$check_py"
-		die "the app cannot load the rendered config.toml"
+		die "the app cannot load config.toml"
 	}
 	rm -f "$check_py"
 	note "app loads it: $check"
@@ -1894,12 +2075,15 @@ install_packages
 ensure_user
 ensure_repo_access
 # Network and build steps first, while the installed version keeps running.
+select_backup
 checkout_code
 reexec_if_updated
 check_config_after_checkout
+check_restore
 build_wheels
 # From here to start_service the service is down; on_exit restarts it on a failure.
 stop_service
+restore_data
 install_app
 backup_db
 write_config
@@ -1917,6 +2101,11 @@ if [ "$DRY_RUN" = 1 ]; then
 	fi
 	say "dry-run found no problems; run again without --dry-run to apply"
 else
+	if [ "$MODE" = restore ]; then
+		say "    restored $RESTORE_FILE and deployed ${NEW_COMMIT:-$REF}"
+		say "    the data it replaced is in $DATA_DIR/replaced-* (delete it when you no longer need it)"
+		say "    running this script without --restore deploys REF from $ENV_FILE again; to stay on this version, set REF=${NEW_FULL:-$REF} there"
+	fi
 	say "    UI: http://$BIND_HOST:$BIND_PORT"
 	say "    API token: grep '^api_token' $CONF   (only root and $SVC_USER can read it)"
 	say "    logs: tail -f $LOG_FILE"
