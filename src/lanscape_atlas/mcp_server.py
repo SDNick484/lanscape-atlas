@@ -265,14 +265,16 @@ def build_mcp(
         q: str | None = None,
         limit: int = 50,
         offset: int = 0,
-    ) -> list[dict[str, Any]]:
+    ) -> dict[str, Any]:
         """List device summaries ordered by id. Optional exact-match filters: online
         (true/false), type (e.g. "phone", "nas"), trust ("new", "known", ...), place
         name, ap_node (the Wi-Fi node's MAC); q is a case-insensitive substring of the
         name, vendor or hostname, an exact current IPv4, or a full or partial MAC.
-        Paginate with limit (default 50, max 200) and offset."""
+        Returns {items, total, limit, offset, next_offset}: total counts every match, and
+        a next_offset that is not null means the list was cut; call again with offset set
+        to it. Paginate with limit (default 50, max 200) and offset."""
         with service.lock:
-            rows = queries.list_devices(
+            return queries.device_page(
                 service.conn,
                 online=online,
                 type=type,
@@ -284,7 +286,6 @@ def build_mcp(
                 offset=max(0, offset),
                 window_min=service.ip_match_window_min,
             )
-        return [asdict(r) for r in rows]
 
     @tool()
     def get_device(device_id: int) -> dict[str, Any]:
@@ -307,14 +308,17 @@ def build_mcp(
             return [asdict(s) for s in queries.list_services(service.conn, device_id, port)]
 
     @tool()
-    def recent_changes(limit: int = 20, actor: str | None = None) -> list[dict[str, Any]]:
+    def recent_changes(
+        limit: int = 20, actor: str | None = None, before: int | None = None
+    ) -> dict[str, Any]:
         """The audit trail, newest first: one row per changed field with batch_id, actor
         ("user", "claude", "system" or "collector:<name>"), time, entity, field, and old
-        and new values. Filter by actor; limit defaults to 20, max 200. Pass a row's
+        and new values. Filter by actor; limit defaults to 20, max 200. Returns
+        {items, total, limit, next_before}: total counts every row, and a next_before that
+        is not null means older rows exist; call again with before set to it. Pass a row's
         batch_id to undo to revert that whole batch."""
         with service.lock:
-            rows = queries.recent_changes(service.conn, limit=_cap(limit), actor=actor)
-        return [asdict(r) for r in rows]
+            return queries.change_page(service.conn, limit=_cap(limit), actor=actor, before=before)
 
     # ----------------------------------------------------------------- writes
 

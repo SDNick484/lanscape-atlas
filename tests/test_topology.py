@@ -270,7 +270,7 @@ def test_topology_data_shape(client: TestClient) -> None:
     graph = _graph(client)
     assert set(graph) == {"nodes", "edges", "places"}
     assert graph == client.get("/api/v1/topology").json()
-    devices = client.get("/api/v1/devices", params={"limit": 1000}).json()
+    devices = client.get("/api/v1/devices", params={"limit": 1000}).json()["items"]
     assert {n["id"] for n in graph["nodes"]} == {d["id"] for d in devices}
     ids = {n["id"] for n in graph["nodes"]}
     for n in graph["nodes"]:

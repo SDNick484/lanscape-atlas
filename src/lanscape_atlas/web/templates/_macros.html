@@ -9,3 +9,15 @@
     {%- endif -%}
   {%- endif -%}
 {%- endmacro %}
+
+{#- "Showing 201 to 400 of 950" with Newer / Older links; nothing when one page holds it all. -#}
+{% macro pager(first, last, total, page, pages, href, noun) -%}
+  {%- if pages > 1 %}
+<nav class="pager" aria-label="{{ noun|capitalize }} pages">
+  <span class="muted">Showing {{ first }} to {{ last }} of {{ total }} {{ noun }}</span>
+  {% if page > 1 %}<a rel="prev" href="{{ href(page - 1) }}">&larr; Previous</a>{% endif %}
+  <span class="muted">Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a rel="next" href="{{ href(page + 1) }}">Next &rarr;</a>{% endif %}
+</nav>
+  {%- endif -%}
+{%- endmacro %}

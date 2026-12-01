@@ -29,7 +29,8 @@ ranges, not a real network.
 - **Topology** view: router, mesh nodes, switches, devices. Discovered links are
   dashed, manual links solid; drag to arrange, add placeholders for unmanaged switches.
   See [Topology](#topology) below.
-- **History** of every change, grouped by batch, with per-batch **Undo**.
+- **History** of every change, grouped by batch, with per-batch **Undo**. It shows 50
+  batches a page (a batch is never split across pages) and says how many there are.
 - **Status** page with collector health and counts.
 - **HTTP API** under `/api/v1` (OpenAPI via FastAPI) and an **MCP server** at `/mcp`
   in the same process. The API description is at `/docs` (Swagger UI, served from the
@@ -970,6 +971,33 @@ Alpine LXC container, where `setcap` needs namespaced file capabilities. The sym
 link refusals are covered by the test suite, which CI runs under the shells it has
 (including busybox `sh` in an Alpine container); they were not tested on Alpine itself
 as root with OpenRC, and file capabilities were not tested at all.
+
+## HTTP API: list responses and paging
+
+The Devices page lists 200 devices a page and History 50 batches a page. Both show the true
+total, keep the current filter and sort in their Previous and Next links, and a page past
+the end shows the last page. Sorting covers the whole filtered list, not just one page.
+
+`GET /api/v1/devices` and `GET /api/v1/changes`, and the MCP tools `list_devices` and
+`recent_changes`, return an envelope, not a bare list, so a caller can always tell whether
+the list was cut:
+
+```json
+{"items": [...], "total": 412, "limit": 100, "offset": 0, "next_offset": 100}
+```
+
+- Devices: `items` are device summaries ordered by id. `total` counts every device the
+  filters match, whatever `limit` and `offset` are. `next_offset` is the `offset` to ask for
+  next, or `null` when `items` reaches the end. `limit` is 1 to 1000 on the API (default
+  100) and 1 to 200 in MCP (default 50); the envelope echoes the limit actually used.
+- Changes: `{"items": [...], "total": 87, "limit": 50, "next_before": 8123}`. Rows are
+  newest first. Pass `next_before` back as `before` (a change id) to get the next, older
+  rows; `null` means there are none. It is a keyset cursor, so changes written while you
+  page never shift the next page. `total` counts every row (for `actor` when given). Rows
+  are counted, not batches: the last batch on a page can continue on the next one, so group
+  rows by `batch_id` across pages.
+
+`GET /api/v1/inbox`, `/services`, `/collectors` and `/search` are unchanged bare lists.
 
 ## MCP
 

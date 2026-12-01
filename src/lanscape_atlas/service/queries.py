@@ -11,7 +11,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -158,9 +158,12 @@ def _summaries(
     *,
     limit: int | None = None,
     offset: int = 0,
+    descending: bool = False,
     window_min: int = DEFAULT_WINDOW_MIN,
 ) -> list[DeviceSummary]:
-    sql = f"SELECT * FROM ({_SUMMARY_SQL}) AS d {where} ORDER BY d.id"
+    sql = (
+        f"SELECT * FROM ({_SUMMARY_SQL}) AS d {where} ORDER BY d.id{' DESC' if descending else ''}"
+    )
     # The summary's own placeholder (current-lease window) comes first in the text.
     args: tuple[Any, ...] = (window_arg(window_min), *params)
     if limit is not None:
@@ -218,19 +221,17 @@ _TEXT_MATCH = """(
 )"""
 
 
-def list_devices(
-    conn: sqlite3.Connection,
+def _device_where(
     *,
-    online: bool | None = None,
-    type: str | None = None,
-    trust: str | None = None,
-    place: str | None = None,
-    ap_node: str | None = None,
-    q: str | None = None,
-    limit: int = 100,
-    offset: int = 0,
-    window_min: int = DEFAULT_WINDOW_MIN,
-) -> list[DeviceSummary]:
+    online: bool | None,
+    type: str | None,
+    trust: str | None,
+    place: str | None,
+    ap_node: str | None,
+    q: str | None,
+    window_min: int,
+) -> tuple[str, list[Any]]:
+    """The ``WHERE`` over summary alias ``d``, shared by ``list_devices`` and ``count_devices``."""
     clauses: list[str] = []
     params: list[Any] = []
     if online is not None:
@@ -248,8 +249,107 @@ def list_devices(
         if match is not None:
             clauses.append(match[0])
             params.extend(match[1])
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    return _summaries(conn, where, tuple(params), limit=limit, offset=offset, window_min=window_min)
+    return (("WHERE " + " AND ".join(clauses)) if clauses else ""), params
+
+
+def list_devices(
+    conn: sqlite3.Connection,
+    *,
+    online: bool | None = None,
+    type: str | None = None,
+    trust: str | None = None,
+    place: str | None = None,
+    ap_node: str | None = None,
+    q: str | None = None,
+    limit: int | None = 100,
+    offset: int = 0,
+    descending: bool = False,
+    window_min: int = DEFAULT_WINDOW_MIN,
+) -> list[DeviceSummary]:
+    """Devices by id (highest first with ``descending``); ``limit=None`` means all of them."""
+    where, params = _device_where(
+        online=online,
+        type=type,
+        trust=trust,
+        place=place,
+        ap_node=ap_node,
+        q=q,
+        window_min=window_min,
+    )
+    return _summaries(
+        conn,
+        where,
+        tuple(params),
+        limit=limit,
+        offset=offset,
+        descending=descending,
+        window_min=window_min,
+    )
+
+
+def count_devices(
+    conn: sqlite3.Connection,
+    *,
+    online: bool | None = None,
+    type: str | None = None,
+    trust: str | None = None,
+    place: str | None = None,
+    ap_node: str | None = None,
+    q: str | None = None,
+    window_min: int = DEFAULT_WINDOW_MIN,
+) -> int:
+    """How many devices ``list_devices`` would return with the same filters and no limit."""
+    where, params = _device_where(
+        online=online,
+        type=type,
+        trust=trust,
+        place=place,
+        ap_node=ap_node,
+        q=q,
+        window_min=window_min,
+    )
+    sql = f"SELECT count(*) FROM ({_SUMMARY_SQL}) AS d {where}"
+    return int(conn.execute(sql, (window_arg(window_min), *params)).fetchone()[0])
+
+
+def device_page(
+    conn: sqlite3.Connection,
+    *,
+    online: bool | None = None,
+    type: str | None = None,
+    trust: str | None = None,
+    place: str | None = None,
+    ap_node: str | None = None,
+    q: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    window_min: int = DEFAULT_WINDOW_MIN,
+) -> dict[str, Any]:
+    """The list response of ``GET /api/v1/devices`` and the ``list_devices`` MCP tool.
+
+    ``{items, total, limit, offset, next_offset}``: ``total`` counts every device the
+    filters match, and ``next_offset`` is the ``offset`` of the next page, or ``None``
+    when ``items`` reaches the end (so ``next_offset is not None`` means the list was cut).
+    """
+    filters: dict[str, Any] = {
+        "online": online,
+        "type": type,
+        "trust": trust,
+        "place": place,
+        "ap_node": ap_node,
+        "q": q,
+        "window_min": window_min,
+    }
+    rows = list_devices(conn, limit=limit, offset=offset, **filters)
+    total = count_devices(conn, **filters)
+    end = offset + len(rows)
+    return {
+        "items": [asdict(r) for r in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "next_offset": end if rows and end < total else None,
+    }
 
 
 def get_device(
@@ -409,31 +509,119 @@ def list_services(
     ]
 
 
+def _change_view(r: sqlite3.Row) -> ChangeView:
+    return ChangeView(
+        id=r["id"],
+        batch_id=r["batch_id"],
+        actor=r["actor"],
+        at=r["at"],
+        entity=r["entity"],
+        entity_id=r["entity_id"],
+        field=r["field"],
+        old_value=None if r["old_value"] is None else json.loads(r["old_value"]),
+        new_value=None if r["new_value"] is None else json.loads(r["new_value"]),
+    )
+
+
+_CHANGE_SELECT = (
+    "SELECT c.id, c.batch_id, b.actor, b.at, c.entity, c.entity_id, c.field,"
+    " c.old_value, c.new_value FROM change c JOIN batch b ON b.id = c.batch_id"
+)
+
+
 def recent_changes(
-    conn: sqlite3.Connection, limit: int = 50, actor: str | None = None
+    conn: sqlite3.Connection,
+    limit: int = 50,
+    actor: str | None = None,
+    before: int | None = None,
 ) -> list[ChangeView]:
+    """Change rows, newest first. ``before`` is a change id: only older rows (the next page)."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if actor is not None:
+        clauses.append("b.actor = ?")
+        params.append(actor)
+    if before is not None:
+        clauses.append("c.id < ?")
+        params.append(before)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    rows = conn.execute(
+        f"{_CHANGE_SELECT} {where} ORDER BY c.id DESC LIMIT ?", (*params, limit)
+    ).fetchall()
+    return [_change_view(r) for r in rows]
+
+
+def count_changes(conn: sqlite3.Connection, actor: str | None = None) -> int:
+    """How many change rows exist (for ``actor`` when given), whatever page is being read."""
+    if actor is None:
+        return int(conn.execute("SELECT count(*) FROM change").fetchone()[0])
+    return int(
+        conn.execute(
+            "SELECT count(*) FROM change c JOIN batch b ON b.id = c.batch_id WHERE b.actor = ?",
+            (actor,),
+        ).fetchone()[0]
+    )
+
+
+def history_batch_ids(
+    conn: sqlite3.Connection, *, limit: int, offset: int = 0, actor: str | None = None
+) -> tuple[int, list[int]]:
+    """``(total, ids)``: batches that changed something, newest first, one page of them.
+
+    ``total`` counts every such batch (for ``actor`` when given). A batch is never split:
+    paging is by batch, and ``changes_in_batches`` returns all of each one's rows.
+    """
     where = "WHERE b.actor = ?" if actor is not None else ""
     params: tuple[Any, ...] = (actor,) if actor is not None else ()
-    rows = conn.execute(
-        "SELECT c.id, c.batch_id, b.actor, b.at, c.entity, c.entity_id, c.field,"
-        " c.old_value, c.new_value FROM change c JOIN batch b ON b.id = c.batch_id"
-        f" {where} ORDER BY c.id DESC LIMIT ?",
-        (*params, limit),
-    ).fetchall()
-    return [
-        ChangeView(
-            id=r["id"],
-            batch_id=r["batch_id"],
-            actor=r["actor"],
-            at=r["at"],
-            entity=r["entity"],
-            entity_id=r["entity_id"],
-            field=r["field"],
-            old_value=None if r["old_value"] is None else json.loads(r["old_value"]),
-            new_value=None if r["new_value"] is None else json.loads(r["new_value"]),
+    join = "FROM change c JOIN batch b ON b.id = c.batch_id"
+    total = int(
+        conn.execute(f"SELECT count(DISTINCT c.batch_id) {join} {where}", params).fetchone()[0]
+    )
+    ids = [
+        int(r[0])
+        for r in conn.execute(
+            f"SELECT DISTINCT c.batch_id {join} {where} ORDER BY c.batch_id DESC LIMIT ? OFFSET ?",
+            (*params, limit, offset),
         )
-        for r in rows
     ]
+    return total, ids
+
+
+def changes_in_batches(conn: sqlite3.Connection, batch_ids: Sequence[int]) -> list[ChangeView]:
+    """Every change row of the given batches, newest first."""
+    if not batch_ids:
+        return []
+    marks = ",".join("?" * len(batch_ids))
+    rows = conn.execute(
+        f"{_CHANGE_SELECT} WHERE c.batch_id IN ({marks}) ORDER BY c.id DESC", tuple(batch_ids)
+    ).fetchall()
+    return [_change_view(r) for r in rows]
+
+
+def change_page(
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 50,
+    actor: str | None = None,
+    before: int | None = None,
+) -> dict[str, Any]:
+    """The list response of ``GET /api/v1/changes`` and the ``recent_changes`` MCP tool.
+
+    ``{items, total, limit, next_before}``: newest change rows first. ``total`` counts every
+    row (for ``actor`` when given), ignoring ``before``. ``next_before`` is the ``before``
+    value (a change id) that returns the next, older page, or ``None`` at the end. It is a
+    keyset cursor, so rows written meanwhile never shift the next page. Rows, not batches,
+    are counted: the last batch on a page may continue on the next one.
+    """
+    rows = recent_changes(conn, limit=limit + 1, actor=actor, before=before)
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return {
+        "items": [asdict(r) for r in rows],
+        "total": count_changes(conn, actor),
+        "limit": limit,
+        "next_before": rows[-1].id if more else None,
+    }
 
 
 def inbox(conn: sqlite3.Connection, *, window_min: int = DEFAULT_WINDOW_MIN) -> list[DeviceSummary]:
@@ -446,14 +634,26 @@ def inbox(conn: sqlite3.Connection, *, window_min: int = DEFAULT_WINDOW_MIN) -> 
     )
 
 
-def undo_links(conn: sqlite3.Connection) -> dict[int, int]:
-    """``{undo batch id: the batch it undoes}`` for every undo batch."""
-    return {
-        int(r[0]): int(r[1])
-        for r in conn.execute(
+def undo_links(conn: sqlite3.Connection, batch_ids: Sequence[int] | None = None) -> dict[int, int]:
+    """``{undo batch id: the batch it undoes}`` for every undo batch.
+
+    With ``batch_ids``, only the links that touch one of them (as the undo or as the
+    batch undone), which is all a page of history needs; both lookups use an index.
+    """
+    if batch_ids is None:
+        rows = conn.execute(
             "SELECT id, undoes_batch_id FROM batch WHERE undoes_batch_id IS NOT NULL"
-        )
-    }
+        ).fetchall()
+    elif not batch_ids:
+        return {}
+    else:
+        marks = ",".join("?" * len(batch_ids))
+        rows = conn.execute(
+            f"SELECT id, undoes_batch_id FROM batch WHERE undoes_batch_id IS NOT NULL"
+            f" AND (id IN ({marks}) OR undoes_batch_id IN ({marks}))",
+            (*batch_ids, *batch_ids),
+        ).fetchall()
+    return {int(r[0]): int(r[1]) for r in rows}
 
 
 def collector_status(conn: sqlite3.Connection) -> list[dict[str, Any]]:

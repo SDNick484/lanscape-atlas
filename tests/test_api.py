@@ -55,7 +55,9 @@ def client(app: FastAPI) -> Iterator[TestClient]:
 
 
 def _device_with_ip(client: TestClient) -> dict[str, Any]:
-    devices = client.get("/api/v1/devices", params={"online": "true", "limit": 1000}).json()
+    devices = client.get("/api/v1/devices", params={"online": "true", "limit": 1000}).json()[
+        "items"
+    ]
     return next(d for d in devices if d["ipv4"])
 
 
@@ -65,30 +67,34 @@ def _device_with_ip(client: TestClient) -> dict[str, Any]:
 def test_list_devices_q_matches_ip_and_mac(client: TestClient) -> None:
     """Ruling 45: ?q= uses the find_device matcher (current IPv4, MAC, text)."""
     d = _device_with_ip(client)
-    by_ip = client.get("/api/v1/devices", params={"q": d["ipv4"]}).json()
+    by_ip = client.get("/api/v1/devices", params={"q": d["ipv4"]}).json()["items"]
     assert [r["id"] for r in by_ip] == [d["id"]]
     mac = d["macs"][0]
-    by_mac = client.get("/api/v1/devices", params={"q": mac.upper().replace(":", "-")}).json()
+    by_mac = client.get("/api/v1/devices", params={"q": mac.upper().replace(":", "-")}).json()[
+        "items"
+    ]
     assert d["id"] in {r["id"] for r in by_mac}
     tail = mac.replace(":", "")[-4:]
-    dotted = client.get("/api/v1/devices", params={"q": tail[:2] + "." + tail[2:]}).json()
+    dotted = client.get("/api/v1/devices", params={"q": tail[:2] + "." + tail[2:]}).json()["items"]
     assert d["id"] in {r["id"] for r in dotted}
 
 
 def test_list_devices_filter_online(client: TestClient, db: sqlite3.Connection) -> None:
-    all_ = client.get("/api/v1/devices", params={"limit": 1000}).json()
+    all_ = client.get("/api/v1/devices", params={"limit": 1000}).json()["items"]
     assert len(all_) >= 40
     victim = all_[0]["id"]
     with db:
         db.execute("UPDATE device SET online = 0 WHERE id = ?", (victim,))
-    online = client.get("/api/v1/devices", params={"online": "true", "limit": 1000}).json()
-    offline = client.get("/api/v1/devices", params={"online": "false", "limit": 1000}).json()
+    online = client.get("/api/v1/devices", params={"online": "true", "limit": 1000}).json()["items"]
+    offline = client.get("/api/v1/devices", params={"online": "false", "limit": 1000}).json()[
+        "items"
+    ]
     assert online and all(d["online"] for d in online)
     assert victim in {d["id"] for d in offline}
     assert all(not d["online"] for d in offline)
     assert len(online) + len(offline) == len(all_)
     assert {"id", "name", "ipv4", "macs", "service_count", "trust"} <= set(online[0])
-    page = client.get("/api/v1/devices", params={"limit": 2, "offset": 1}).json()
+    page = client.get("/api/v1/devices", params={"limit": 2, "offset": 1}).json()["items"]
     assert [d["id"] for d in page] == [d["id"] for d in all_[1:3]]
 
 
@@ -134,7 +140,7 @@ def test_set_place_and_claim(client: TestClient) -> None:
     assert client.get(f"/api/v1/devices/{d['id']}").json()["place"] == "Office"
     assert client.put(f"/api/v1/devices/{d['id']}/place", json={"name": " "}).status_code == 422
 
-    devices = client.get("/api/v1/devices", params={"q": "office-laptop"}).json()
+    devices = client.get("/api/v1/devices", params={"q": "office-laptop"}).json()["items"]
     assert len(devices) == 2
     a, b = devices
     iface = client.get(f"/api/v1/devices/{b['id']}").json()["interfaces"][0]["id"]
@@ -170,10 +176,10 @@ def test_services_and_changes(client: TestClient) -> None:
 
     d = _device_with_ip(client)
     client.patch(f"/api/v1/devices/{d['id']}", json={"fields": {"owner": "Kim"}})
-    changes = client.get("/api/v1/changes", params={"actor": "user", "limit": 5}).json()
+    changes = client.get("/api/v1/changes", params={"actor": "user", "limit": 5}).json()["items"]
     assert changes and all(c["actor"] == "user" for c in changes)
     assert changes[0]["new_value"] == "Kim"
-    assert len(client.get("/api/v1/changes", params={"limit": 1}).json()) == 1
+    assert len(client.get("/api/v1/changes", params={"limit": 1}).json()["items"]) == 1
 
 
 def test_undo(client: TestClient) -> None:
@@ -292,7 +298,7 @@ def test_no_token_configured_is_open(client: TestClient) -> None:
 
 
 def test_links_add_remove(client: TestClient) -> None:
-    devices = client.get("/api/v1/devices", params={"limit": 2}).json()
+    devices = client.get("/api/v1/devices", params={"limit": 2}).json()["items"]
     a, b = devices[0]["id"], devices[1]["id"]
     r = client.post("/api/v1/links", json={"a_device_id": a, "b_device_id": b, "kind": "wired"})
     assert r.status_code == 200
@@ -316,7 +322,7 @@ def test_links_add_remove(client: TestClient) -> None:
 def test_topology_shape(client: TestClient) -> None:
     topo = client.get("/api/v1/topology").json()
     assert set(topo) == {"nodes", "edges", "places"}
-    devices = client.get("/api/v1/devices", params={"limit": 1000}).json()
+    devices = client.get("/api/v1/devices", params={"limit": 1000}).json()["items"]
     assert {n["id"] for n in topo["nodes"]} == {d["id"] for d in devices}
     for n in topo["nodes"]:
         assert set(n) == {
@@ -343,7 +349,7 @@ def test_topology_shape(client: TestClient) -> None:
 
 
 def test_layout_round_trip(client: TestClient) -> None:
-    devices = client.get("/api/v1/devices", params={"limit": 2}).json()
+    devices = client.get("/api/v1/devices", params={"limit": 2}).json()["items"]
     a, b = devices[0]["id"], devices[1]["id"]
     r = client.put(
         "/api/v1/topology/layout", json={"positions": {str(a): [10, 20.5], str(b): [-3, 4]}}
@@ -355,7 +361,9 @@ def test_layout_round_trip(client: TestClient) -> None:
     assert (nodes[a]["x"], nodes[a]["y"]) == (11, 21)
     assert (nodes[b]["x"], nodes[b]["y"]) == (-3, 4)
     # Layout is a preference, not a logged change.
-    assert all(c["entity"] != "topology_layout" for c in client.get("/api/v1/changes").json())
+    assert all(
+        c["entity"] != "topology_layout" for c in client.get("/api/v1/changes").json()["items"]
+    )
     bad = client.put("/api/v1/topology/layout", json={"positions": {"999999": [1, 2]}})
     assert bad.status_code == 404
     assert client.put("/api/v1/topology/layout", json={"positions": {"x": [1]}}).status_code == 422
@@ -390,7 +398,7 @@ def test_collectors_status(client: TestClient, db: sqlite3.Connection) -> None:
 def test_create_app_opens_own_db(tmp_path: Path) -> None:
     app = create_app(Settings(data_dir=tmp_path, allowed_hosts=TEST_HOSTS), start_background=False)
     with TestClient(app) as c:
-        assert c.get("/api/v1/devices").json() == []
+        assert c.get("/api/v1/devices").json()["items"] == []
     assert (tmp_path / "atlas.db").exists()
     with pytest.raises(sqlite3.ProgrammingError):
         app.state.conn.execute("SELECT 1")
@@ -525,7 +533,7 @@ def test_oversized_body_ids_422(client: TestClient) -> None:
 
 @pytest.mark.parametrize("bad", ["NaN", "Infinity", "-Infinity"])
 def test_layout_rejects_non_finite(client: TestClient, bad: str) -> None:
-    d = client.get("/api/v1/devices", params={"limit": 1}).json()[0]["id"]
+    d = client.get("/api/v1/devices", params={"limit": 1}).json()["items"][0]["id"]
     raw = f'{{"positions": {{"{d}": [{bad}, 1]}}}}'
     r = client.put(
         "/api/v1/topology/layout", content=raw, headers={"Content-Type": "application/json"}
@@ -581,7 +589,9 @@ def test_one_deep_scan_per_device(app: FastAPI) -> None:
 
 
 def _devices_with_ip(client: TestClient, n: int) -> list[dict[str, Any]]:
-    devices = client.get("/api/v1/devices", params={"online": "true", "limit": 1000}).json()
+    devices = client.get("/api/v1/devices", params={"online": "true", "limit": 1000}).json()[
+        "items"
+    ]
     found = [d for d in devices if d["ipv4"]]
     assert len(found) >= n
     return found[:n]
@@ -730,7 +740,7 @@ def test_configured_ip_match_window_applies(
     app = create_app(settings, conn=db, clock=clock, start_background=False)
     dev = _mover(db)
     with TestClient(app) as c:
-        rows = c.get("/api/v1/devices", params={"q": "192.0.2.80"}).json()
+        rows = c.get("/api/v1/devices", params={"q": "192.0.2.80"}).json()["items"]
         assert ({r["id"] for r in rows} == {dev}) is found
         assert c.get(f"/api/v1/devices/{dev}").json()["ipv4"] == "192.0.2.81"
     assert app.state.service.ip_match_window_min == window
@@ -751,7 +761,7 @@ def test_delete_device_forgets_and_undo_restores(client: TestClient) -> None:
 
 
 def test_delete_device_refused_with_links_is_422(client: TestClient) -> None:
-    devices = client.get("/api/v1/devices", params={"limit": 1000}).json()
+    devices = client.get("/api/v1/devices", params={"limit": 1000}).json()["items"]
     a, b = devices[0]["id"], devices[1]["id"]
     body = {"a_device_id": a, "b_device_id": b, "kind": "wired"}
     assert client.post("/api/v1/links", json=body).status_code == 200
@@ -787,7 +797,7 @@ def test_text_fields_at_limit_and_one_over(client: TestClient) -> None:
     assert client.post(ph, json={"name": "n" * 201, "type": "switch"}).status_code == 422
     assert client.post(ph, json={"name": "n", "type": "t" * 201}).status_code == 422
 
-    a, b = (x["id"] for x in client.get("/api/v1/devices", params={"limit": 2}).json())
+    a, b = (x["id"] for x in client.get("/api/v1/devices", params={"limit": 2}).json()["items"])
     link = {"a_device_id": a, "b_device_id": b, "kind": "wired"}
     assert client.post("/api/v1/links", json={**link, "detail": "d" * 200}).status_code == 200
     assert client.post("/api/v1/links", json={**link, "detail": "d" * 201}).status_code == 422
@@ -802,7 +812,7 @@ def test_openapi_shows_text_limits(client: TestClient) -> None:
 
 
 def test_padded_place_name_is_the_same_place(client: TestClient, app: FastAPI) -> None:
-    a, b = (x["id"] for x in client.get("/api/v1/devices", params={"limit": 2}).json())
+    a, b = (x["id"] for x in client.get("/api/v1/devices", params={"limit": 2}).json()["items"])
     assert client.put(f"/api/v1/devices/{a}/place", json={"name": " Office "}).status_code == 200
     assert client.put(f"/api/v1/devices/{b}/place", json={"name": "Office"}).status_code == 200
     places = {client.get(f"/api/v1/devices/{i}").json()["place"] for i in (a, b)}
@@ -969,3 +979,60 @@ def test_inbox_and_search_require_token(
             assert c.get(path).status_code == 401, path
             ok = c.get(path, headers={"Authorization": f"Bearer {TOKEN}"})
             assert ok.status_code == 200, path
+
+
+# ------------------------------------------------------------------ list envelope
+
+
+def test_devices_list_says_total_and_next_offset(client: TestClient) -> None:
+    everything = client.get("/api/v1/devices", params={"limit": 1000}).json()
+    total = everything["total"]
+    assert total == len(everything["items"]) > 5
+    assert set(everything) == {"items", "total", "limit", "offset", "next_offset"}
+    assert everything["next_offset"] is None  # nothing was cut
+
+    seen: list[int] = []
+    offset: int | None = 0
+    while offset is not None:
+        page = client.get("/api/v1/devices", params={"limit": 4, "offset": offset}).json()
+        assert page["total"] == total and page["offset"] == offset and page["limit"] == 4
+        assert len(page["items"]) <= 4
+        seen += [d["id"] for d in page["items"]]
+        offset = page["next_offset"]
+    assert seen == [d["id"] for d in everything["items"]]
+
+    cut = client.get("/api/v1/devices", params={"limit": 4}).json()
+    assert cut["next_offset"] == 4 and cut["total"] == total
+    # The total follows the filters, not the page.
+    online = client.get("/api/v1/devices", params={"online": "true", "limit": 1}).json()
+    assert online["total"] > 1 and online["next_offset"] == 1 and len(online["items"]) == 1
+    none = client.get("/api/v1/devices", params={"q": "no-such-device"}).json()
+    assert (none["items"], none["total"], none["next_offset"]) == ([], 0, None)
+    past = client.get("/api/v1/devices", params={"offset": 10_000}).json()
+    assert (past["items"], past["total"], past["next_offset"]) == ([], total, None)
+
+
+def test_changes_list_pages_by_cursor(client: TestClient) -> None:
+    d = _device_with_ip(client)
+    for owner in ("Kim", "Lee", "Pat", "Sam", "Alex"):
+        client.patch(f"/api/v1/devices/{d['id']}", json={"fields": {"owner": owner}})
+    everything = client.get("/api/v1/changes", params={"limit": 1000}).json()
+    assert set(everything) == {"items", "total", "limit", "next_before"}
+    assert everything["next_before"] is None and everything["total"] == len(everything["items"])
+
+    seen: list[int] = []
+    before: int | None = None
+    while True:
+        params: dict[str, Any] = {"limit": 3}
+        if before is not None:
+            params["before"] = before
+        page = client.get("/api/v1/changes", params=params).json()
+        assert page["total"] == everything["total"]
+        seen += [c["id"] for c in page["items"]]
+        before = page["next_before"]
+        if before is None:
+            break
+    assert seen == [c["id"] for c in everything["items"]]
+    mine = client.get("/api/v1/changes", params={"actor": "user", "limit": 2}).json()
+    assert mine["total"] == 5 and mine["next_before"] == mine["items"][-1]["id"]
+    assert client.get("/api/v1/changes", params={"before": 0}).status_code == 422
