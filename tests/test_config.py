@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -392,3 +393,31 @@ def test_example_config_documents_history_retention() -> None:
     text = (ROOT / "config.example.toml").read_text()
     assert "\nhistory_retention_days = 365\n" in text
     assert load_settings(ROOT / "config.example.toml", env={}).history_retention_days == 365
+
+
+def test_example_config_names_every_key_and_secret_variable() -> None:
+    """config.example.toml mentions each key the loader reads (commented or not) and each
+    secret environment variable, so a new key cannot be left out of it unnoticed."""
+    from lanscape_atlas import config
+
+    text = (ROOT / "config.example.toml").read_text()
+    top_level = config._TOP_KEYS - {"router", "home_assistant", "bluetooth", "collectors", "notify"}
+    for key in sorted(top_level):
+        assert re.search(rf"^#? ?{key} = ", text, re.M), key
+    for table, keys in config._TABLE_KEYS.items():
+        body = text.split(f"[{table}]", 1)[1].split("\n[", 1)[0]
+        for key in sorted(keys):
+            assert re.search(rf"^#? ?{key} = ", body, re.M), f"[{table}] {key}"
+    for name in (
+        "LANSCAPE_ROUTER_PASSWORD",
+        "LANSCAPE_HA_TOKEN",
+        "LANSCAPE_API_TOKEN",
+        "LANSCAPE_NOTIFY_SECRET",
+    ):
+        assert name in text, name
+
+
+def test_example_config_bluetooth_values_are_the_defaults() -> None:
+    s = load_settings(ROOT / "config.example.toml", env={})
+    assert s.bluetooth == load_settings(Path("/nonexistent/config.toml"), env={}).bluetooth
+    assert "flush_s = 60" in (ROOT / "config.example.toml").read_text()
