@@ -1,5 +1,7 @@
 # lanscape-atlas — Phase 1 Design
 
+> **Status line added 2026-12-01:** Shipped: Phase 1 landed on `main` as commit `739cb3d` (2026-10-30, a direct commit with no PR number); the installer came in PR #1. The "Draft for review" status below is the one written at the time.
+
 **Date:** 2026-10-29
 **Status:** Draft for review
 **Scope:** Phase 1 of a multi-phase project (see §11)

@@ -1,5 +1,7 @@
 # lanscape-atlas Phase 3 (Bluetooth Find) Implementation Plan
 
+> **Status line added 2026-12-01:** Shipped in PR #4 (merged 2026-11-11), with the hide-list follow-up in PR #5. The checkboxes below were never ticked and are left as written.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Answer "where did I leave it?" for claimed Bluetooth devices: "last heard near Room A, 4 min ago".

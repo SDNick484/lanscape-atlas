@@ -1,5 +1,7 @@
 # Floor Plan (Phase 2) Implementation Plan
 
+> **Status line added 2026-12-01:** Shipped in PR #2 (merged 2026-11-03). The checkboxes below were never ticked and are left as written.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Place devices on an uploaded plan of the house: rooms are drawn polygons, fixed devices are dragged to a point inside their room, roaming devices keep a room only. Every write is undoable and visible over HTTP and MCP.

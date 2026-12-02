@@ -1,5 +1,7 @@
 # lanscape-atlas — Phase 3 Design: Bluetooth (Find)
 
+> **Status line added 2026-12-01:** Shipped in PR #4 (merged 2026-11-11), with the hide-list follow-up (schema version 4) in PR #5. The status below is the one written at the time.
+
 **Status:** Approved by the owner (2026-11-10), including the three decisions flagged at
 review: §11 supersedes Phase 2 §7, the static-random test address is built at runtime
 (§9), and Bluetooth has its own retention (§8).
