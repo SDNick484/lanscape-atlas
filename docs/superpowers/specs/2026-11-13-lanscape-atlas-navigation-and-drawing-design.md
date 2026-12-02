@@ -1,5 +1,7 @@
 # lanscape-atlas — Navigation and Drawing Design (Topology and Floor Plan)
 
+> **Status line added 2026-12-01:** Shipped in PRs #12 (Topology), #13 (Floor plan zoom, pan and search), #14 (blank plan and scale, schema version 5), #15 (Draw mode, schema version 6) and #16 (furniture, labels and areas), all merged 2026-11-13. "Deployed at schema version 4" below was true when written; the schema is now at version 10.
+
 **Status:** Approved by the owner (2026-11-13), including the written spec.
 **Scope:** Improvements to the Topology page (Phase 1, Task 17) and the Floor Plan page
 (Phase 2). Phases 1–3 are complete and deployed at schema version 4.

@@ -1,5 +1,7 @@
 # lanscape-atlas Phase 1 Implementation Plan
 
+> **Status line added 2026-12-01:** Shipped: Phase 1 landed on `main` as commit `739cb3d` (2026-10-30, a direct commit with no PR number); the installer part of it came in PR #1. The checkboxes below were never ticked and are left as written.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A self-hosted service that discovers devices on a home LAN, keeps a durable MAC-keyed inventory with provenance and undo, and exposes it through a web UI, a JSON API and an MCP server.

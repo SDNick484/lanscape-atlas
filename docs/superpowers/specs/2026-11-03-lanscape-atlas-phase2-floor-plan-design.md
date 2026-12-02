@@ -1,5 +1,7 @@
 # lanscape-atlas — Phase 2 Design: Floor Plan
 
+> **Status line added 2026-12-01:** Shipped in PR #2 (merged 2026-11-03). The status below is the one written at the time.
+
 **Status:** Approved in conversation, section by section (2026-11-03). Pending owner review of this written spec.
 **Scope:** Phase 2 of §11 of the Phase 1 design. Phase 1 is complete.
 

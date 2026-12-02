@@ -837,10 +837,12 @@ def test_setup_env_example_explains_home_assistant_tls() -> None:
     assert "Server disconnected" in block
 
 
-def test_readme_documents_config_hand_edits_and_backups() -> None:
-    text = (ROOT / "README.md").read_text()
-    assert "--discard-config-edits" in text
-    assert "config.toml.YYYYmmdd-HHMMSS" in text
+def test_docs_document_config_hand_edits_and_backups() -> None:
+    # The README summarises it (the generated header says "see README"); deploy.md has the detail.
+    for name in ("README.md", "docs/deploy.md"):
+        text = (ROOT / name).read_text()
+        assert "--discard-config-edits" in text, name
+        assert "config.toml.YYYYmmdd-HHMMSS" in text, name
 
 
 # ------------------------------------- early check and restart after a hand-edit stop
@@ -1687,9 +1689,9 @@ def test_installer_pins_every_pip_command_to_the_constraints_file() -> None:
         assert '-c "$SRC/constraints.txt"' in command
 
 
-def test_readme_documents_the_upgrade_order_and_the_restart_after_a_failure() -> None:
-    text = " ".join((ROOT / "README.md").read_text().split())
-    section = text[text.index("### Scripted install and upgrade") :]
+def test_deploy_doc_documents_the_upgrade_order_and_the_restart_after_a_failure() -> None:
+    text = " ".join((ROOT / "docs" / "deploy.md").read_text().split())
+    section = text[text.index("## Scripted install and upgrade") :]
     assert section.index("pip wheel") < section.index("Only then does it stop the service")
     assert "starts the service again" in section
     assert "rc-service lanscape-atlas status" in section
@@ -2358,9 +2360,9 @@ def test_setup_env_example_documents_update_oui_weekly() -> None:
     assert re.search(r"^# UPDATE_OUI_WEEKLY=true$", text, re.M)
 
 
-def test_readme_documents_the_installer_robustness() -> None:
-    text = " ".join((ROOT / "README.md").read_text().split())
-    section = text[text.index("### Scripted install and upgrade") :]
+def test_deploy_doc_documents_the_installer_robustness() -> None:
+    text = " ".join((ROOT / "docs" / "deploy.md").read_text().split())
+    section = text[text.index("## Scripted install and upgrade") :]
     for needle in (
         "UPDATE_OUI_WEEKLY=false",
         "/etc/periodic/weekly/lanscape-atlas-update-oui",
@@ -2735,9 +2737,9 @@ def test_root_never_changes_ownership_by_name_in_the_data_dir() -> None:
     assert "as_service_user" in backup and "chmod 0600" not in backup
 
 
-def test_readme_documents_the_symlink_rules_and_the_capabilities() -> None:
-    text = " ".join((ROOT / "README.md").read_text().split())
-    section = text[text.index("## Remote access and security") :]
+def test_deploy_doc_documents_the_symlink_rules_and_the_capabilities() -> None:
+    text = " ".join((ROOT / "docs" / "deploy.md").read_text().split())
+    section = text[text.index("## Installer and service-account hardening") :]
     for needle in ("symbolic link", "file capabilities", "not tested on Alpine"):
         assert needle in section, needle
 
@@ -3173,10 +3175,10 @@ def test_help_documents_restore() -> None:
     assert "--restore [FILE]" in proc.stdout and "--ref" in proc.stdout
 
 
-def test_readme_documents_upgrade_and_rollback() -> None:
-    text = " ".join((ROOT / "README.md").read_text().split())
-    section = text[text.index("### Upgrade and rollback") :]
-    section = section[: section.index("### Commands")]
+def test_deploy_doc_documents_upgrade_and_rollback() -> None:
+    text = " ".join((ROOT / "docs" / "deploy.md").read_text().split())
+    section = text[text.index("## Upgrade and rollback") :]
+    section = section[: section.index("## Installer and service-account hardening")]
     for needle in (
         "setup-alpine.sh --restore",
         "--restore FILE",

@@ -68,6 +68,14 @@ Everything on `main` so far, by build phase.
 - `/healthz` for liveness and readiness, and Prometheus text metrics at `/metrics`
   (behind the token when one is set). The init script restarts an unhealthy service, and
   the installer's smoke test waits for `/healthz`.
+- Inbox bulk actions: tick several devices (or select all) and mark them known or unwanted
+  in one step, with one History entry and one Undo.
+- Export of the filtered Devices list as CSV or JSON, with spreadsheet formulas in names
+  defused in the CSV.
+- Documentation: the Floor plan, Bluetooth and deployment manuals moved to `docs/`; new
+  Upgrade and rollback, Security model and Troubleshooting sections in the README; stale
+  claims fixed (`flush_s` in `config.example.toml`, the full list of secret environment
+  variables, the router interval the installer writes).
 - Internal: the service, the web pages and the floor plan scripts are split into modules,
   with one copy of the shared web helpers, geometry and search code.
 

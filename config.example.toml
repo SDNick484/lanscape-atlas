@@ -1,6 +1,6 @@
 # lanscape-atlas example configuration. Copy to $LANSCAPE_DATA_DIR/config.toml.
-# Secrets can instead come from LANSCAPE_ROUTER_PASSWORD, LANSCAPE_HA_TOKEN and
-# LANSCAPE_API_TOKEN.
+# Secrets can instead come from LANSCAPE_ROUTER_PASSWORD, LANSCAPE_HA_TOKEN,
+# LANSCAPE_API_TOKEN and LANSCAPE_NOTIFY_SECRET.
 data_dir = "/var/lib/lanscape-atlas"
 bind_host = "127.0.0.1"
 bind_port = 8720
@@ -50,7 +50,8 @@ use_ssl = true
 # token = ""          # or LANSCAPE_HA_TOKEN
 # verify_tls = true
 
-# Optional: Bluetooth sighting retention (days) for the nightly prune, and how often (seconds)
+# Optional: Bluetooth sighting retention (days) for the nightly prune, how often (seconds)
+# closed minutes of sightings are written to the database (flush_s), and how often (seconds)
 # atlas re-subscribes to Home Assistant's advert stream. HA only pushes an advert when its
 # payload changes, so each re-subscribe replays HA's latest advert per device (a snapshot);
 # "last heard" is accurate to about one snapshot interval. Keep it at 30 or below (the
@@ -60,6 +61,7 @@ use_ssl = true
 # devices are usually a neighbour's.
 [bluetooth]
 retention_days = 14
+flush_s = 60
 snapshot_s = 30
 candidate_min_rssi = -80
 
@@ -77,6 +79,9 @@ candidate_min_rssi = -80
 # quiet_hours = "22:00-07:00"                    # local time; nothing is sent inside it
 # timeout_s = 10
 
+# The router allows one admin session at a time. 120 s is atlas's own default;
+# deploy/setup-alpine.sh writes 300 s (ASUSROUTER_INTERVAL_S in setup.env) so polling does
+# not log you out of the router's web UI.
 [collectors.asusrouter]
 enabled = true
 interval_s = 120

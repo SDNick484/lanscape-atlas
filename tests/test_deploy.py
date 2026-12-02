@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 INIT = (ROOT / "deploy" / "openrc" / "lanscape-atlas").read_text()
 README = (ROOT / "README.md").read_text()
+DEPLOY_DOC = (ROOT / "docs" / "deploy.md").read_text()  # the service, installer and cron manual
 LOG = "/var/log/lanscape-atlas.log"
 
 
@@ -38,8 +39,8 @@ def test_readme_install_steps() -> None:
     assert "bind_host" in README.split("## Configuration")[0]
     assert "rc-service lanscape-atlas restart" in README
     cron = "su -s /bin/sh lanscape -c '/opt/lanscape-atlas/venv/bin/lanscape-atlas update-oui'"
-    assert f"17 4 * * 0 {cron}" in README
-    assert "/etc/crontabs/root" in README
+    assert f"17 4 * * 0 {cron}" in DEPLOY_DOC
+    assert "/etc/crontabs/root" in DEPLOY_DOC
 
 
 def test_init_script_limits_respawns() -> None:
