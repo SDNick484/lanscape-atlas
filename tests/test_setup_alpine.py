@@ -2097,13 +2097,19 @@ FAKE_PAGE = 2  # smaller than the smoke test's limit, so it has to follow next_o
 
 
 def fake_api(
-    last_ok: str | None, token: str, *, bare_devices: bool = False
+    last_ok: str | None, token: str, healthz: int = 200, *, bare_devices: bool = False
 ) -> tuple[ThreadingHTTPServer, int]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             pass
 
         def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/healthz":  # no token, like the real one
+                self.send_response(healthz)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+                return
             if self.headers.get("Authorization") != f"Bearer {token}":
                 self.send_response(401)
                 self.end_headers()
@@ -2195,6 +2201,34 @@ def test_smoke_test_needs_a_run_newer_than_this_start(
         else:
             assert "lanscape-atlas is NOT running (rc-service status: stopped)" in proc.stderr
     assert TOKEN not in proc.stdout + proc.stderr
+
+
+def test_smoke_test_fails_while_healthz_is_not_200(tmp_path: Path) -> None:
+    """The API answers with its token, but /healthz says 503: the smoke test is not satisfied."""
+    conf = conf_path(tmp_path)
+    assert write_conf(["sh"], tmp_path, {**BASE_ENV, "API_TOKEN": TOKEN}, conf).returncode == 0
+    server, port = fake_api("2026-11-26T10:00:07Z", TOKEN, healthz=503)
+    try:
+        proc = run_upgrade(
+            tmp_path,
+            env=stateful_rc_service(tmp_path, running=True),
+            real=("smoke_test",),
+            stub_extra={"start_service": 'STOPPED=0; rc-service "$APP" start'},
+            overrides=(
+                "BIND_HOST=127.0.0.1",
+                f"BIND_PORT={port}",
+                f"SVC_STARTED_AT={STARTED_AT}",
+                "SMOKE_RUN_WAIT_S=0",
+                "SMOKE_API_WAIT_S=1",
+                f"LOG_FILE='{tmp_path / 'service.log'}'",
+            ),
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "/healthz did not answer 200 within 1 s" in proc.stdout
+    assert "API is up" not in proc.stdout
 
 
 def test_start_records_the_time_before_starting() -> None:

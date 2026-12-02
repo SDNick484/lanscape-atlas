@@ -172,6 +172,18 @@ async def test_run_once_timeout_recorded(runner, db, clock, settings, short_grac
     assert db.execute("select count(*) from device").fetchone()[0] == 0
 
 
+async def test_run_once_keeps_the_last_duration_for_metrics(runner, short_grace) -> None:
+    """``/metrics`` reports it: kept for a success and for a failure, in memory only."""
+    assert runner.last_duration_s == {}
+    await runner.run_once(FakeCollector("arp", [obs("arp", MAC, IP)]))
+    first = runner.last_duration_s["arp"]
+    assert 0 <= first < 5
+    failing = FakeCollector("mdns", delay=30, timeout_s=0.05)
+    await runner.run_once(failing)
+    assert 0.04 <= runner.last_duration_s["mdns"] < 5
+    assert set(runner.last_duration_s) == {"arp", "mdns"}
+
+
 async def test_run_once_exception_isolated(runner, db) -> None:
     bad = FakeCollector("ssdp", exc=RuntimeError("boom"))
     good = FakeCollector("arp", [obs("arp", MAC, IP)])

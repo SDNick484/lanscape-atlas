@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -129,6 +130,9 @@ class CollectorRunner:
         self._intervals = intervals
         # Names of long-lived collectors whose start() has succeeded.
         self._started: set[str] = set()
+        # Seconds the last run of each collector took, collect and ingest together, whether it
+        # succeeded or failed (kept in memory only: /metrics reports it, nothing stores it).
+        self.last_duration_s: dict[str, float] = {}
 
     @classmethod
     def from_settings(
@@ -232,6 +236,13 @@ class CollectorRunner:
 
     async def run_once(self, c: Collector) -> RunOutcome:
         """Collect (with timeout) and ingest. Never raises except ``CancelledError``."""
+        started = time.monotonic()
+        try:
+            return await self._run_once(c)
+        finally:
+            self.last_duration_s[c.name] = time.monotonic() - started
+
+    async def _run_once(self, c: Collector) -> RunOutcome:
         try:
             observations = await asyncio.wait_for(
                 c.collect(), timeout=c.timeout_s + TIMEOUT_GRACE_S
