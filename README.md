@@ -78,7 +78,8 @@ ranges, not a real network.
 
 ## Requirements
 
-- Python 3.12 or newer, `arp-scan` and `nmap`.
+- Python 3.12 or newer, `arp-scan` and `nmap`. The deep scan (`nmap -sV`) also needs nmap's
+  script engine; on Alpine that is the separate `nmap-nselibs` and `nmap-scripts` packages.
 - The host or container must be **bridged onto the LAN segment it scans**. ARP and
   mDNS only work with layer-2 adjacency; a NATed or routed container will see
   almost nothing.
@@ -98,7 +99,7 @@ package normally includes the `venv` module; if `python3 -m venv` reports it
 missing on your release, install `py3-virtualenv` and use `virtualenv` instead.
 
 ```sh
-apk add python3 py3-pip git arp-scan nmap logrotate
+apk add python3 py3-pip git arp-scan nmap nmap-nselibs nmap-scripts logrotate
 
 # Get the code; every later step runs from inside the checkout
 git clone https://github.com/SDNick484/lanscape-atlas.git
@@ -500,6 +501,7 @@ error, redacted) and the log, `/var/log/lanscape-atlas.log` on the Alpine instal
 | No vendor names | `lanscape-atlas update-oui` downloads the vendor list; until then a small packaged sample is used. |
 | `rc-service lanscape-atlas status` says `crashed` | The service failed 5 times in 5 minutes. Read the log, fix the cause, then `rc-service lanscape-atlas zap` and `rc-service lanscape-atlas start`. A config error names the key (for example `bind_port`); an unknown key is only a warning. |
 | `database schema version N is newer than supported` | Older code found a database a newer version migrated. Run the newer version again, or `setup-alpine.sh --restore` (see [Upgrade and rollback](#upgrade-and-rollback)). |
+| A deep scan finds nothing new, and the log says `deep scan of device N failed: CollectorError: nmap exited 1: NSE: failed to initialize the script engine` | nmap's script engine is missing. On Alpine: `apk add nmap-nselibs nmap-scripts`, or run `setup-alpine.sh` again, which installs them. No restart is needed. |
 | The router logs you out of its web UI | The ASUS collector uses the router's one admin session. Raise `interval_s` for `asusrouter` (the scripted install uses 300 s). |
 | Find says Home Assistant is unreachable | See [docs/bluetooth.md](docs/bluetooth.md#connecting-to-home-assistant) for the log line to look for. Check the URL (scheme, host and port) and that the token is from an administrator account. |
 | The installer exits with status 3 | A private repository: it printed a deploy key. Add it under the repository's Deploy keys and run the script again. |
