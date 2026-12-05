@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -9,6 +10,7 @@ import logging
 import re
 import sqlite3
 import struct
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,6 +23,7 @@ from fastapi.testclient import TestClient
 from conftest import FixedClock
 from lanscape_atlas.bluetooth.aggregator import Candidate
 from lanscape_atlas.bluetooth.match import Identity
+from lanscape_atlas.collectors.base import CollectorError
 from lanscape_atlas.config import Settings
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.service import Service
@@ -551,6 +554,72 @@ def test_device_page_tables_and_deep_scan_start(
         time.sleep(0.01)
     assert runner.calls and runner.calls[0][-1] == dev.ipv4
     assert "Deep scan started" in client.get(r.headers["location"]).text
+
+
+def _wait_scan_done(app: FastAPI, device_id: int) -> Any:
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        status = app.state.deep_scan_status.get(device_id)
+        if status is not None and status.state != "running":
+            return status
+        time.sleep(0.01)
+    raise AssertionError("deep scan did not finish")
+
+
+def _scan_status_text(client: TestClient, device_id: int) -> str:
+    html = client.get(f"/devices/{device_id}").text
+    m = re.search(r'<p id="deep-scan-status"[^>]*>(.*?)</p>', html, re.S)
+    assert m is not None
+    return re.sub(r"<[^>]+>|\s+", " ", m.group(1)).strip()
+
+
+def test_device_page_shows_deep_scan_running_then_finished(
+    client: TestClient, service: Service, app: FastAPI
+) -> None:
+    release = threading.Event()
+
+    async def runner(argv: list[str], timeout_s: float) -> str:
+        while not release.is_set():
+            await asyncio.sleep(0.01)
+        ip = argv[-1]
+        ports = "".join(
+            f'<port protocol="tcp" portid="{n}"><state state="open"/>'
+            f'<service name="http" product="nginx"/></port>'
+            for n in (80, 8765)
+        )
+        return (
+            f'<nmaprun><host><status state="up"/><address addr="{ip}" addrtype="ipv4"/>'
+            f"<ports>{ports}</ports></host></nmaprun>"
+        )
+
+    app.state.deep_scan_runner = runner
+    dev = _device(service, "nas-01")
+    assert 'id="deep-scan-status"' not in client.get(f"/devices/{dev.id}").text
+    assert _post(client, f"/devices/{dev.id}/deep-scan").status_code == 303
+    assert _scan_status_text(client, dev.id).startswith("Running since")
+    release.set()
+    assert _wait_scan_done(app, dev.id).state == "finished"
+    text = _scan_status_text(client, dev.id)
+    assert text.startswith("Last scan finished") and "2 open ports" in text
+    html = client.get(f"/devices/{dev.id}").text
+    assert ">8765/tcp<" in html
+
+
+def test_device_page_shows_deep_scan_failure(
+    client: TestClient, service: Service, app: FastAPI
+) -> None:
+    async def runner(argv: list[str], timeout_s: float) -> str:
+        raise CollectorError("nmap exited 1: NSE: failed to initialize the script engine: <x>")
+
+    app.state.deep_scan_runner = runner
+    dev = _device(service, "nas-01")
+    _post(client, f"/devices/{dev.id}/deep-scan")
+    assert _wait_scan_done(app, dev.id).state == "failed"
+    html = client.get(f"/devices/{dev.id}").text
+    assert 'class="error-text"' in html and "&lt;x&gt;" in html
+    text = _scan_status_text(client, dev.id)
+    assert text.startswith("Last scan failed")
+    assert "CollectorError: nmap exited 1: NSE: failed to initialize the script engine" in text
 
 
 # ------------------------------------------------------------------ AP node

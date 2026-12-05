@@ -364,6 +364,7 @@ def _device_page(
             "trust_choices": TRUST_CHOICES,
             "scan_policy_choices": SCAN_POLICY_CHOICES,
             "flash": flash,
+            "deep_scan": request.app.state.deep_scan_status.get(page.view.id),
         },
         status_code,
     )

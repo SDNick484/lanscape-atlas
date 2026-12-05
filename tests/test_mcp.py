@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import sqlite3
@@ -322,6 +323,28 @@ async def test_deep_scan_started_then_already_running(app: FastAPI) -> None:
         await asyncio.wait_for(started.wait(), 5)
         again = await _call(client, "run_deep_scan", device_id=d["id"])
         assert again.is_error and _text(again) == "scan refused: deep scan already running"
+
+
+async def test_deep_scan_cancelled_is_not_left_running(app: FastAPI) -> None:
+    async with _session(app) as client:
+        started = asyncio.Event()
+
+        async def runner(argv: list[str], timeout_s: float) -> str:
+            started.set()
+            await asyncio.Event().wait()
+            return ""
+
+        app.state.deep_scan_runner = runner
+        d = await _device_with_ip(client)
+        await _call(client, "run_deep_scan", device_id=d["id"])
+        assert app.state.deep_scan_status[d["id"]].state == "running"
+        await asyncio.wait_for(started.wait(), 5)
+        task = app.state.deep_scan_tasks[d["id"]]
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        status = app.state.deep_scan_status[d["id"]]
+        assert (status.state, status.error) == ("failed", "cancelled")
 
 
 async def test_errors_are_plain(app: FastAPI) -> None:

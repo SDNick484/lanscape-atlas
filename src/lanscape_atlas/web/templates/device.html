@@ -57,6 +57,17 @@
     <button type="submit" id="deep-scan"{% if d.scan_policy == "never" %} disabled title="scan_policy is never"{% endif %}>Deep scan</button>
   </form>
   {% if d.scan_policy == "never" %}<p class="muted">Disabled: scan policy is <em>never</em>.</p>{% endif %}
+  {% if deep_scan %}
+  <p id="deep-scan-status" class="{{ 'error-text' if deep_scan.state == 'failed' else 'muted' }}">
+    {%- if deep_scan.state == "running" -%}
+    Running since <span class="mono">{{ deep_scan.started_at|ts }}</span>. A full scan can take many minutes; reload to see the result.
+    {%- elif deep_scan.state == "finished" -%}
+    Last scan finished <span class="mono">{{ deep_scan.finished_at|ts }}</span>: {{ deep_scan.open_ports }} open port{{ "" if deep_scan.open_ports == 1 else "s" }}. Results are under Services.
+    {%- else -%}
+    Last scan failed <span class="mono">{{ deep_scan.finished_at|ts }}</span>: <span class="mono">{{ deep_scan.error }}</span>
+    {%- endif -%}
+  </p>
+  {% endif %}
 </div>
 
 <div class="card" id="device-forget">
