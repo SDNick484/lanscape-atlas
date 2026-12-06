@@ -64,9 +64,18 @@ def test_logrotate_has_a_size_cap() -> None:
 
 def test_readme_manual_install_rotates_the_log() -> None:
     install = README.split("## Install on an Alpine LXC", 1)[1].split("```", 2)[1]
-    assert "apk add python3 py3-pip git arp-scan nmap logrotate" in install
+    packages = "python3 py3-pip git arp-scan nmap nmap-nselibs nmap-scripts logrotate"
+    assert f"apk add {packages}" in install
     rule = "install -m 0644 deploy/logrotate/lanscape-atlas /etc/logrotate.d/lanscape-atlas"
     assert rule in install
+
+
+def test_installer_installs_nmap_script_engine() -> None:
+    """nmap -sV (the deep scan) fails without NSE, which Alpine ships separately."""
+    script = (ROOT / "deploy" / "setup-alpine.sh").read_text()
+    loop = re.search(r"^\tfor p in (.+); do$", script, re.M)
+    assert loop is not None
+    assert {"nmap", "nmap-nselibs", "nmap-scripts"} <= set(loop.group(1).split())
 
 
 # ------------------------------------------------------------------ health check

@@ -91,5 +91,7 @@ Everything on `main` so far, by build phase.
 - Installer: a failed upgrade no longer leaves the service stopped, and it never follows
   links in the service user's data directory.
 - Installer: the smoke test reads the paged `/api/v1/devices` response.
+- Installer: installs `nmap-nselibs` and `nmap-scripts`. Without them every deep scan
+  failed with "NSE: failed to initialize the script engine", and only the log said so.
 - Internal errors are logged and answered with a generic 500 instead of a 404 or 422 that
   echoed an internal key.

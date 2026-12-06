@@ -1229,7 +1229,9 @@ preflight() {
 install_packages() {
 	step "Packages"
 	missing=""
-	for p in python3 py3-pip arp-scan nmap git logrotate; do
+	# nmap-nselibs and nmap-scripts hold NSE, which nmap -sV (the deep scan) needs;
+	# Alpine's nmap package does not depend on them.
+	for p in python3 py3-pip arp-scan nmap nmap-nselibs nmap-scripts git logrotate; do
 		apk info -e "$p" >/dev/null 2>&1 || missing="$missing $p"
 	done
 	if uses_ssh; then
