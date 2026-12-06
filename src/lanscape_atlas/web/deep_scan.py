@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
+from lanscape_atlas.clock import iso
 from lanscape_atlas.collectors.nmap import Runner, ScanRefused, check_deep_scan, scan_ip
 from lanscape_atlas.ingest import Ingestor
 from lanscape_atlas.scheduler import run_blocking
@@ -18,6 +20,24 @@ log = logging.getLogger(__name__)
 # to start one per device at the same moment.
 MAX_DEEP_SCANS = 2
 
+# Longest error kept for the device page (nmap's stderr is already capped near this).
+_ERROR_MAX = 400
+
+
+@dataclass(frozen=True, slots=True)
+class DeepScanStatus:
+    """The latest deep scan of one device, kept in memory (lost on restart).
+
+    ``state`` is ``running``, ``finished`` (``open_ports`` set) or ``failed`` (``error``
+    set). Times are ISO strings as stored elsewhere (``clock.iso``).
+    """
+
+    state: Literal["running", "finished", "failed"]
+    started_at: str
+    finished_at: str | None = None
+    open_ports: int | None = None
+    error: str | None = None
+
 
 class DeepScanLimitReached(ScanRefused):
     """Refused: ``MAX_DEEP_SCANS`` deep scans are already running."""
@@ -28,7 +48,14 @@ def _recheck(svc: Service, device_id: int) -> str:
         return check_deep_scan(svc.conn, device_id, svc.ip_match_window_min)
 
 
-async def _deep_scan_job(svc: Service, ingestor: Ingestor, runner: Runner, device_id: int) -> None:
+async def _deep_scan_job(
+    svc: Service,
+    ingestor: Ingestor,
+    runner: Runner,
+    device_id: int,
+    statuses: dict[int, DeepScanStatus],
+    started: DeepScanStatus,
+) -> None:
     # The database work runs in a worker thread (run_blocking) so a held Service.lock or
     # another process's write lock never stalls the event loop; cancelling the task (app
     # shutdown) waits for a started ingest to commit or roll back.
@@ -38,10 +65,20 @@ async def _deep_scan_job(svc: Service, ingestor: Ingestor, runner: Runner, devic
         observations = await scan_ip(ip, runner=runner, clock=svc.clock)
         result = await run_blocking(ingestor.ingest, observations)
         log.info("deep scan of device %d ingested: %s", device_id, result)
+        ports = sum(len(o.attrs.get("services") or ()) for o in observations)
+        if statuses.get(device_id) is started:
+            statuses[device_id] = DeepScanStatus(
+                "finished", started.started_at, iso(svc.clock()), open_ports=ports
+            )
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 - a background scan must not crash the app
         log.warning("deep scan of device %d failed: %s: %s", device_id, type(e).__name__, e)
+        if statuses.get(device_id) is started:
+            error = f"{type(e).__name__}: {e}"[:_ERROR_MAX]
+            statuses[device_id] = DeepScanStatus(
+                "failed", started.started_at, iso(svc.clock()), error=error
+            )
 
 
 def start_deep_scan(state: Any, device_id: int) -> asyncio.Task[None]:
@@ -67,8 +104,11 @@ def start_deep_scan(state: Any, device_id: int) -> asyncio.Task[None]:
         raise ScanRefused("deep scan already running")
     if sum(1 for t in tasks.values() if not t.done()) >= MAX_DEEP_SCANS:
         raise DeepScanLimitReached(f"too many deep scans running (limit {MAX_DEEP_SCANS})")
+    statuses: dict[int, DeepScanStatus] = state.deep_scan_status
+    started = DeepScanStatus("running", iso(svc.clock()))
+    statuses[device_id] = started
     task = asyncio.create_task(
-        _deep_scan_job(svc, state.ingestor, state.deep_scan_runner, device_id),
+        _deep_scan_job(svc, state.ingestor, state.deep_scan_runner, device_id, statuses, started),
         name=f"deep-scan:{device_id}",
     )
     tasks[device_id] = task
@@ -76,6 +116,11 @@ def start_deep_scan(state: Any, device_id: int) -> asyncio.Task[None]:
     def _forget(t: asyncio.Task[None]) -> None:
         if tasks.get(device_id) is t:
             del tasks[device_id]
+        # Cancelled (app shutdown), possibly before the job ran: never leave "running".
+        if statuses.get(device_id) is started:
+            statuses[device_id] = DeepScanStatus(
+                "failed", started.started_at, iso(svc.clock()), error="cancelled"
+            )
 
     task.add_done_callback(_forget)
     return task

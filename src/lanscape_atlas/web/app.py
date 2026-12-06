@@ -619,6 +619,8 @@ def create_app(
     app.state.background = start_background
     # device_id -> in-flight deep scan task (at most one per device).
     app.state.deep_scan_tasks = {}
+    # device_id -> latest deep scan outcome, for the device page (in memory only).
+    app.state.deep_scan_status = {}
 
     app.add_middleware(JsonBodyLimitMiddleware)  # /api and /mcp bodies; see web/body_limit.py
     # Added last = outermost: Host check, then Origin check, then bearer auth.

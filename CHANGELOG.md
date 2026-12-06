@@ -76,6 +76,9 @@ Everything on `main` so far, by build phase.
   Upgrade and rollback, Security model and Troubleshooting sections in the README; stale
   claims fixed (`flush_s` in `config.example.toml`, the full list of secret environment
   variables, the router interval the installer writes).
+- The device page shows the latest deep scan: running, finished with its open port count,
+  or failed with the error. Before, a failed scan was only in the log. It is kept in
+  memory, so a restart clears it.
 - Internal: the service, the web pages and the floor plan scripts are split into modules,
   with one copy of the shared web helpers, geometry and search code.
 
