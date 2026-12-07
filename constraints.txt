@@ -43,15 +43,15 @@ click==8.5.1
     # via uvicorn
 colorama==0.4.6 ; sys_platform == 'win32'
     # via pytest
-cryptography==50.0.2
+cryptography==51.0.1
     # via pyjwt
 defusedxml==0.7.1
     # via lanscape-atlas (pyproject.toml)
 distlib==0.4.4
     # via virtualenv
-fastapi==0.165.0
+fastapi==0.165.2
     # via lanscape-atlas (pyproject.toml)
-filelock==4.3.2
+filelock==4.3.3
     # via
     #   python-discovery
     #   virtualenv
@@ -70,17 +70,17 @@ hatchling==1.33.0
     # via lanscape-atlas (pyproject.toml)
 httpcore==1.0.9
     # via httpx
-httpcore2==2.17.0 ; sys_platform != 'emscripten'
+httpcore2==2.18.1 ; sys_platform != 'emscripten'
     # via httpx2
 httpx==0.29.0
     # via lanscape-atlas (pyproject.toml)
-httpx2==2.17.0
+httpx2==2.18.1
     # via mcp
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
 identify==2.6.20
     # via pre-commit
-idna==3.20
+idna==3.21
     # via
     #   anyio
     #   httpx
@@ -116,7 +116,7 @@ mypy-extensions==1.2.0
     #   mypy
 nodeenv==1.12.0
     # via pre-commit
-opentelemetry-api==1.45.2
+opentelemetry-api==1.46.1
     # via
     #   fastapi
     #   mcp
@@ -133,7 +133,7 @@ pillow==13.0.0
     # via lanscape-atlas (pyproject.toml)
 platformdirs==4.14.9
     # via virtualenv
-playwright==1.65.2
+playwright==1.65.3
     # via lanscape-atlas (pyproject.toml)
 pluggy==1.7.0
     # via
@@ -164,7 +164,7 @@ pytest==9.2.0
     #   pytest-asyncio
 pytest-asyncio==1.5.0
     # via lanscape-atlas (pyproject.toml)
-python-discovery==1.9.9
+python-discovery==1.9.10
     # via virtualenv
 python-multipart==0.0.34
     # via
@@ -201,14 +201,20 @@ truststore==0.10.5 ; sys_platform != 'emscripten'
     #   httpx2
 typing-extensions==4.16.0
     # via
+    #   aiohttp
+    #   aiosignal
     #   anyio
     #   fastapi
+    #   httpx2
     #   mcp
     #   mcp-types
     #   mypy
     #   opentelemetry-api
     #   pydantic
     #   pydantic-core
+    #   pytest-asyncio
+    #   referencing
+    #   starlette
     #   typing-inspection
 typing-inspection==0.4.5
     # via
@@ -223,13 +229,13 @@ tzlocal==5.4.5
     #   apscheduler
 urllib3==2.8.0
     # via asusrouter
-uvicorn==0.55.0
+uvicorn==0.56.0
     # via
     #   lanscape-atlas (pyproject.toml)
     #   mcp
-virtualenv==21.15.14
+virtualenv==21.16.0
     # via pre-commit
-xmltodict==1.0.4
+xmltodict==1.0.6
     # via asusrouter
 yarl==1.25.1
     # via aiohttp
