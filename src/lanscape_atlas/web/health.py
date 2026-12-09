@@ -4,6 +4,9 @@ Both are outside ``/api/v1`` and answer with no response model: ``/healthz`` is 
 fixed JSON object and ``/metrics`` is Prometheus text, so neither is part of the typed
 API or its OpenAPI spec (``include_in_schema=False``).
 
+``/healthz`` also names the commit that is running (``build_info.deployed_commit``, read on
+every request), which ha-deploy's release mode compares with the commit it deployed.
+
 ``/healthz`` carries no inventory data, so it needs no bearer token; it still passes the
 Host check like every other path. ``/metrics`` reveals counts (devices, rows, collector
 health), so ``BearerAuthMiddleware`` covers it when ``api_token`` is set (see
@@ -20,6 +23,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
+from lanscape_atlas import build_info
 from lanscape_atlas.clock import parse_iso
 from lanscape_atlas.service import Service
 from lanscape_atlas.service import queries as q
@@ -56,12 +60,21 @@ def _scheduler_state(request: Request) -> str:
 
 @router.api_route("/healthz", methods=["GET", "HEAD"])
 def healthz(request: Request) -> Response:
-    """200 when the database answers and the scheduler is running, else 503."""
+    """200 when the database answers and the scheduler is running, else 503.
+
+    ``commit`` is the deployed commit (``None`` when none is recorded), in both cases: a 503
+    still says which code is running.
+    """
     db = "ok" if _database_ok(request.app.state.service) else "unavailable"
     sched = _scheduler_state(request)
     ok = db == "ok" and sched in ("running", "disabled")
     return JSONResponse(
-        {"status": "ok" if ok else "unavailable", "database": db, "scheduler": sched},
+        {
+            "status": "ok" if ok else "unavailable",
+            "database": db,
+            "scheduler": sched,
+            "commit": build_info.deployed_commit(),
+        },
         status_code=200 if ok else 503,
         headers=NO_STORE,
     )

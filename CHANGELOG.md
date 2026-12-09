@@ -40,6 +40,11 @@ Everything on `main` so far, by build phase.
 
 ### Since phase 3
 
+- Release mode for [ha-deploy](https://github.com/SDNick484/ha-deploy): `deploy/app.toml`,
+  `deploy/build.sh` (a relocatable `venv --copies`), an init script that runs
+  `python -m lanscape_atlas serve` from `/opt/lanscape-atlas/current`, `commit` in `/healthz`,
+  an installer that steps aside for the code once ha-deploy has adopted the app, and the CI
+  `release` job (`deploy/rehearse.sh`).
 - Notifications to a webhook or an ntfy topic for new devices, and per-device
   online and offline alerts (opt-in).
 - Live updates over server-sent events, so open pages refresh when something changes.

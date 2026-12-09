@@ -2298,8 +2298,10 @@ def test_weekly_update_oui_job_is_installed(tmp_path: Path) -> None:
     job = periodic(tmp_path)
     assert stat.S_IMODE(job.stat().st_mode) == 0o755
     text = job.read_text()
-    cmd = "su -s /bin/sh lanscape -c '/opt/lanscape-atlas/venv/bin/lanscape-atlas update-oui'"
-    assert f"{cmd} >>/var/log/lanscape-atlas.log 2>&1" in text
+    assert "cmd='/opt/lanscape-atlas/venv/bin/lanscape-atlas update-oui'" in text
+    current = "/opt/lanscape-atlas/current/venv/bin/python -m lanscape_atlas update-oui"
+    assert f"[ ! -e /opt/lanscape-atlas/current ] || cmd='{current}'" in text
+    assert 'su -s /bin/sh lanscape -c "$cmd" >>/var/log/lanscape-atlas.log 2>&1' in text
     assert "UPDATE_OUI_WEEKLY=false" in text  # says how to opt out
     assert subprocess.run(["sh", "-n", str(job)]).returncode == 0
     assert "weekly update-oui will not run" not in proc.stderr
@@ -3191,3 +3193,170 @@ def test_deploy_doc_documents_upgrade_and_rollback() -> None:
         "not tested on Alpine",
     ):
         assert needle in section, needle
+
+
+def test_weekly_job_runs_the_release_once_there_is_one(tmp_path: Path) -> None:
+    """After ha-deploy adopts the app the job follows /opt/lanscape-atlas/current."""
+    (tmp_path / "etc" / "init.d").mkdir(parents=True)
+    assert run_service_files(tmp_path, service_files_env(tmp_path)).returncode == 0
+    prefix, log = tmp_path / "opt", tmp_path / "job.log"
+    text = periodic(tmp_path).read_text()
+    text = text.replace("/opt/lanscape-atlas", str(prefix)).replace(
+        "/var/log/lanscape-atlas.log", str(log)
+    )
+    text = text.replace("su -s /bin/sh lanscape -c", "echo")
+    job = tmp_path / "job.sh"
+    job.write_text(text)
+    prefix.mkdir()
+    assert subprocess.run(["sh", str(job)]).returncode == 0
+    assert log.read_text() == f"{prefix}/venv/bin/lanscape-atlas update-oui\n"
+    (prefix / "releases" / "a").mkdir(parents=True)
+    (prefix / "current").symlink_to("releases/a")
+    log.unlink()
+    assert subprocess.run(["sh", str(job)]).returncode == 0
+    assert log.read_text() == f"{prefix}/current/venv/bin/python -m lanscape_atlas update-oui\n"
+
+
+# ------------------------------------------------- release mode (ha-deploy adopted the app)
+#
+# Once /opt/lanscape-atlas/current exists, ha-deploy owns the code, the init script and the
+# restarts on deploys; the installer keeps packages, the user, config.toml, log rotation, the
+# weekly job and the runlevel. deploy/rehearse.sh (the CI `release` job) runs it for real.
+
+SHA_A = "a" * 40
+MIGRATION = "the migration (the app migrates when it starts)"
+# The steps that step aside in release mode (each runs for real in the test below).
+RELEASE_SKIPS = (
+    "ensure_repo_access",
+    "checkout_code",
+    "reexec_if_updated",
+    "check_config_after_checkout",
+    "build_wheels",
+    "stop_service",
+    "install_app",
+    "backup_db",
+    "migrate_db",
+    "start_service",
+    "smoke_test",
+)
+
+
+def release_prefix(tmp_path: Path) -> Path:
+    """/opt/lanscape-atlas as ha-deploy leaves it: releases/<sha> and current pointing at it."""
+    prefix = tmp_path / "opt"
+    rel = prefix / "releases" / SHA_A
+    (rel / "deploy" / "logrotate").mkdir(parents=True)
+    shutil.copy(ROOT / "config.example.toml", rel / "config.example.toml")
+    shutil.copy(ROOT / "deploy" / "logrotate" / "lanscape-atlas", rel / "deploy" / "logrotate")
+    (prefix / "current").symlink_to(f"releases/{SHA_A}")
+    return prefix
+
+
+def release_overrides(prefix: Path) -> tuple[str, ...]:
+    return (f"PREFIX='{prefix}'", f"VENV='{prefix}/venv'", f"STAMP='{prefix}/.stamp'")
+
+
+def test_release_mode_steps_aside_for_the_code(tmp_path: Path) -> None:
+    prefix = release_prefix(tmp_path)
+    before = sorted(str(p) for p in prefix.rglob("*"))
+    conf = conf_path(tmp_path)
+    assert write_conf(["sh"], tmp_path, BASE_ENV, conf).returncode == 0
+    proc = run_main(
+        tmp_path,
+        BASE_ENV,
+        conf,
+        set(RELEASE_SKIPS),
+        env=stateful_rc_service(tmp_path),
+        overrides=release_overrides(prefix),
+    )
+    assert proc.returncode == 0, proc.stderr
+    ran = re.findall(r"^STEP (\w+)$", proc.stdout, re.M)
+    assert ran == [s for s in STEPS if s not in RELEASE_SKIPS]
+    assert rc_calls(tmp_path) == []  # nothing stopped, started or restarted
+    for what in ("the checkout", "building the code", "installing the code", MIGRATION):
+        assert f"{what}: ha-deploy's release mode ({prefix}/current), skipped" in proc.stdout
+    assert "config.toml unchanged; ha-deploy restarts it on a deploy" in proc.stdout
+    assert "not restarted, so not tested" in proc.stdout
+    assert sorted(str(p) for p in prefix.rglob("*")) == before  # no venv, stamp or checkout
+
+
+@pytest.mark.parametrize("running", [True, False], ids=["running", "stopped"])
+def test_release_mode_restarts_only_for_a_changed_config(tmp_path: Path, running: bool) -> None:
+    prefix = release_prefix(tmp_path)
+    proc = run_main(
+        tmp_path,
+        BASE_ENV,
+        conf_path(tmp_path),
+        {"start_service"},
+        stub_extra={"write_config": "CONF_CHANGED=1"},
+        env=stateful_rc_service(tmp_path, running=running),
+        overrides=release_overrides(prefix),
+    )
+    assert proc.returncode == 0, proc.stderr
+    if running:
+        assert rc_calls(tmp_path) == [f"{RC} status", f"{RC} restart"]
+        assert "config.toml changed" in proc.stdout
+    else:
+        assert rc_calls(tmp_path) == [f"{RC} status"]
+        assert "reads it when it next starts" in proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("args", "needle"),
+    [
+        (("--restore",), "ha-deploy rolls back a failed deploy itself"),
+        (("--ref", "main"), "ha-deploy deploys every green merge to main"),
+    ],
+    ids=["restore", "ref"],
+)
+def test_release_mode_refuses_restore_and_ref(
+    tmp_path: Path, args: tuple[str, ...], needle: str
+) -> None:
+    proc = run_main(
+        tmp_path,
+        BASE_ENV,
+        conf_path(tmp_path),
+        {"preflight"},
+        "--dry-run",
+        *args,
+        overrides=release_overrides(release_prefix(tmp_path)),
+    )
+    assert proc.returncode == 1
+    assert f"PROBLEM: --{args[0][2:]}: {needle}" in proc.stderr
+    assert "the app is deployed by ha-deploy" in proc.stdout
+
+
+def test_release_mode_leaves_the_init_script_to_ha_deploy(tmp_path: Path) -> None:
+    prefix = release_prefix(tmp_path)
+    etc = tmp_path / "etc"
+    (etc / "init.d").mkdir(parents=True)
+    init = etc / "init.d" / "lanscape-atlas"
+    init.write_text("#!/sbin/openrc-run\n# installed by ha-deploy\n")
+    proc = run_main(
+        tmp_path,
+        BASE_ENV,
+        conf_path(tmp_path),
+        {"install_service_files"},
+        env=service_files_env(tmp_path),
+        overrides=(
+            *release_overrides(prefix),
+            f"SRC='{tmp_path / 'stale-src'}'",
+            f"INIT_FILE='{init}'",
+            f"LOGROTATE_FILE='{etc}/logrotate.d/lanscape-atlas'",
+            f"PERIODIC_FILE='{etc}/periodic/weekly/lanscape-atlas-update-oui'",
+            f"CRONTAB='{tmp_path / 'crontab'}'",
+        ),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert init.read_text() == "#!/sbin/openrc-run\n# installed by ha-deploy\n"
+    logrotate = (etc / "logrotate.d" / "lanscape-atlas").read_text()
+    assert logrotate == (ROOT / "deploy" / "logrotate" / "lanscape-atlas").read_text()
+    assert periodic(tmp_path).exists()
+
+
+def test_release_mode_runs_the_release_python() -> None:
+    run_as = function_body("run_as_service_user")
+    assert "'$(app_python)' -m lanscape_atlas $1" in run_as  # never the release's console script
+    assert '"$PREFIX/current/venv/bin/python"' in function_body("app_python")
+    assert "'$(app_python)' -I '$check_py'" in function_body("write_config")
+    assert '"$PREFIX/current/config.example.toml"' in function_body("config_example")

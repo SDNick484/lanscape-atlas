@@ -19,6 +19,17 @@ from lanscape_atlas.service import Service
 from lanscape_atlas.store.db import migrate, open_db
 
 
+@pytest.fixture(autouse=True)
+def _no_release_commit(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No test reads a COMMIT that happens to sit beside the test run's virtualenv."""
+    from lanscape_atlas import build_info
+
+    absent = tmp_path_factory.mktemp("no-release") / "COMMIT"
+    monkeypatch.setattr(build_info, "RELEASE_COMMIT_FILE", absent)
+
+
 class FixedClock:
     """Callable returning a tz-aware UTC datetime that only moves when advanced."""
 
