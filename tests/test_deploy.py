@@ -94,7 +94,7 @@ def test_init_script_has_a_health_check() -> None:
 
 
 def _healthcheck_python() -> str:
-    m = re.search(r"python -I -c '\n(.*?)\n' ", INIT, re.S)
+    m = re.search(r"python\"? -I -c '\n(.*?)\n' ", INIT, re.S)
     assert m, "healthcheck() no longer runs an inline python script"
     return m.group(1)
 

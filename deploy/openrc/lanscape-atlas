@@ -16,9 +16,20 @@
 
 description="lanscape-atlas home network inventory"
 
-command="/opt/lanscape-atlas/venv/bin/lanscape-atlas"
-command_args="serve"
+# Under ha-deploy's release mode (deploy/app.toml) the code is the release that
+# /opt/lanscape-atlas/current points at; after a plain install (deploy/setup-alpine.sh) it is
+# the virtualenv in /opt/lanscape-atlas itself. Either way the venv's python runs the package
+# with -m: a console script (venv/bin/lanscape-atlas) records the interpreter's build-time
+# path on its first line, and a release runs from another directory than it was built in.
+if [ -e /opt/lanscape-atlas/current ]; then
+	lanscape_dir=/opt/lanscape-atlas/current
+else
+	lanscape_dir=/opt/lanscape-atlas
+fi
+command="$lanscape_dir/venv/bin/python"
+command_args="-m lanscape_atlas serve"
 command_user="lanscape"
+directory="$lanscape_dir"
 supervisor="supervise-daemon"
 # A crash loop must not run forever (each start logs a traceback): wait 5 s between
 # respawns, and give up after 5 respawns within 300 s. rc-service status then says
@@ -59,7 +70,7 @@ start_pre() {
 # be read or parsed does not, since a health check must not restart a service it cannot
 # locate. Loopback is always in the app's Host allowlist.
 healthcheck() {
-	/opt/lanscape-atlas/venv/bin/python -I -c '
+	"$lanscape_dir/venv/bin/python" -I -c '
 import sys
 import tomllib
 import urllib.request

@@ -81,6 +81,15 @@
 # Temporary files live in one directory (mktemp -d) and next to config.toml; the EXIT
 # trap removes them all. Checks that only need a verdict render config.toml in memory.
 #
+# Release mode. Once ha-deploy (https://github.com/SDNick484/ha-deploy) has adopted the app,
+# $PREFIX/current points at the running release in $PREFIX/releases/<sha> and ha-deploy owns the
+# code, the init script, and the restart on every deploy (deploy/app.toml; README "Release
+# mode"). This script then steps aside for the code: it does not check out, build, install, back
+# up, migrate, stop, or start anything for a new version, and refuses --restore and --ref (a
+# rollback is ha-deploy's). It still does what is its own: packages, the service user and data
+# directory, config.toml from setup.env (restarting the service only when that file changed),
+# log rotation, the weekly update-oui job, and the default runlevel.
+#
 # Exit status: 0 ok, 1 error or dry-run problems, 2 smoke test failed (the message says
 # whether rc-service reports the service running), 3 deploy key must be added to the
 # repository first.
@@ -168,6 +177,10 @@ SVC_STARTED_AT=""
 # setup.env keys given a non-empty value (the legacy hand-edit rule needs them).
 ENV_SET=""
 CONF_CHOWN=1
+# 1 once this run replaced config.toml (release mode then restarts the service).
+CONF_CHANGED=0
+# 1 once this run started or restarted the service (release mode: only for a config change).
+SVC_STARTED=0
 PROBLEMS=0
 # 1 while this run has stopped a service that was running and has not started it again;
 # on_exit starts it again if the run fails in that state. It is only ever set by
@@ -879,6 +892,39 @@ PY
 
 have_python() { command -v python3 >/dev/null 2>&1; }
 
+# ha-deploy's release mode: $PREFIX/current exists (see "Release mode" at the top).
+release_mode() {
+	[ -e "$PREFIX/current" ] || [ -L "$PREFIX/current" ]
+}
+
+# skip_in_release WHAT: in release mode, say that WHAT is ha-deploy's and succeed, so the
+# caller can `skip_in_release ... && return 0`; otherwise fail without a word.
+skip_in_release() {
+	release_mode || return 1
+	note "$1: ha-deploy's release mode ($PREFIX/current), skipped"
+}
+
+# The python that runs the installed code: the release's venv in release mode, else $VENV.
+app_python() {
+	if release_mode; then
+		echo "$PREFIX/current/venv/bin/python"
+	else
+		echo "$VENV/bin/python"
+	fi
+}
+
+# The config.example.toml that config.toml is rendered from: the release's in release mode
+# (deploy/build.sh ships it), else the checkout's, else the one beside this script.
+config_example() {
+	if release_mode; then
+		echo "$PREFIX/current/config.example.toml"
+	elif [ -f "$SRC/config.example.toml" ]; then
+		echo "$SRC/config.example.toml"
+	else
+		echo "$SCRIPT_DIR/../config.example.toml"
+	fi
+}
+
 # A hand-edit stop: a problem on --dry-run; otherwise, if this run (or an older
 # script before the re-exec) stopped the service, start it again with the unchanged
 # config.toml, then stop. Normally the checks run before the service is stopped
@@ -946,8 +992,7 @@ check_config_early() {
 		note "config.toml was edited by hand; --discard-config-edits: it will be overwritten (a backup is kept)"
 		return 0
 	fi
-	example=$SRC/config.example.toml
-	[ -f "$example" ] || example=$SCRIPT_DIR/../config.example.toml
+	example=$(config_example)
 	rc=1
 	if [ -f "$example" ] && have_python; then
 		err=$RUN_TMP/render.err
@@ -1110,6 +1155,7 @@ update_config() {
 	[ ! -f "$CONF" ] || backup_config
 	mv -f "$CONF_TMP" "$CONF"
 	CONF_TMP=""
+	CONF_CHANGED=1
 	note "wrote $CONF (0600)"
 }
 
@@ -1124,9 +1170,9 @@ check_config_after_checkout() {
 	refuse_link "$CONF" "read or replace"
 	[ -f "$CONF" ] || return 0
 	[ "$DISCARD_CONFIG_EDITS" = 0 ] || return 0
+	release_mode && return 0 # no new code: check_config_early covered it
 	step "Configuration check"
-	example=$SRC/config.example.toml
-	[ -f "$example" ] || example=$SCRIPT_DIR/../config.example.toml
+	example=$(config_example)
 	rc=0
 	render_config "" "$example" "$CONF" >/dev/null || rc=$?
 	[ "$rc" != "$HAND_EDITED_RC" ] || hand_edit_stop
@@ -1185,6 +1231,11 @@ version_ge() { # version_ge A B: A >= B for dotted numeric versions
 preflight() {
 	step "Preflight"
 	[ "$(id -u)" = 0 ] || problem "run as root"
+	if release_mode; then
+		note "$PREFIX/current exists: the app is deployed by ha-deploy, so its code, init script, and releases are left as they are"
+		[ "$MODE" = upgrade ] || problem "--restore: ha-deploy rolls back a failed deploy itself, and keeps the snapshots (see README \"Release mode\")"
+		[ -z "$REF_ARG" ] || problem "--ref: ha-deploy deploys every green merge to main; this script installs no code in release mode"
+	fi
 	[ -f /etc/alpine-release ] || problem "this script targets Alpine Linux (no /etc/alpine-release)"
 	command -v rc-service >/dev/null 2>&1 || problem "OpenRC not found (rc-service missing)"
 	if command -v openrc >/dev/null 2>&1; then
@@ -1324,6 +1375,7 @@ show_deploy_key_instructions() {
 
 ensure_repo_access() {
 	step "Repository access"
+	skip_in_release "the checkout and its deploy key" && return 0
 	if ! uses_ssh; then
 		note "REPO_URL is https; no deploy key needed (a private repo needs an SSH REPO_URL)"
 		return 0
@@ -1377,6 +1429,7 @@ service_status() {
 
 stop_service() {
 	step "Stop service"
+	skip_in_release "stopping $APP for new code (it keeps running)" && return 0
 	state=stopped
 	[ ! -x "$INIT_FILE" ] || state=$(service_status)
 	if [ "$state" = running ]; then
@@ -1410,6 +1463,7 @@ NEW_FULL=""
 # $VENV (a built wheel) and from /etc/init.d, never from $SRC.
 checkout_code() {
 	step "Code ($REF)"
+	skip_in_release "the checkout" && return 0
 	if [ "$DRY_RUN" = 1 ]; then
 		if [ -d "$SRC/.git" ]; then
 			note "currently at $(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)"
@@ -1456,6 +1510,7 @@ checkout_code() {
 # script starts again from the top; LANSCAPE_SETUP_* carry what it cannot find out again.
 reexec_if_updated() {
 	[ "$DRY_RUN" = 0 ] || return 0
+	release_mode && return 0
 	# An older commit's script knows nothing of --restore (or of what the newer code
 	# needs): a rollback carries on with this one.
 	[ "$MODE" = upgrade ] || return 0
@@ -1509,6 +1564,7 @@ APP_WHEEL=""
 # Only a --restore to a commit that has no constraints.txt goes without it (PINNED empty).
 build_wheels() {
 	step "Wheels (network; the service is not stopped yet)"
+	skip_in_release "building the code" && return 0
 	if [ "$DRY_RUN" = 1 ]; then
 		note "(dry-run) would: pip wheel $SRC and its dependencies into a temporary wheelhouse"
 		return 0
@@ -1553,6 +1609,7 @@ build_wheels() {
 # set); no --upgrade, so nothing outside that set is touched.
 install_app() {
 	step "Virtualenv and package"
+	skip_in_release "installing the code" && return 0
 	if [ "$DRY_RUN" = 1 ]; then
 		note "(dry-run) would: create or refresh $VENV and pip install from the wheelhouse"
 		return 0
@@ -1621,6 +1678,7 @@ deployed_commit() {
 backup_db() {
 	[ "$MODE" = upgrade ] || return 0 # a restore moves the current data aside instead
 	step "Database backup"
+	skip_in_release "the pre-upgrade backup (ha-deploy snapshots the data before each deploy)" && return 0
 	db=$DATA_DIR/atlas.db
 	if [ ! -f "$db" ]; then
 		note "no database yet"
@@ -1759,9 +1817,7 @@ write_config() {
 		# one may not know every key the current example has.
 		note "config.toml is left as it is"
 	else
-		example=$SRC/config.example.toml
-		[ -f "$example" ] || example=$SCRIPT_DIR/../config.example.toml
-		update_config "$example"
+		update_config "$(config_example)"
 	fi
 	[ "$DRY_RUN" = 0 ] || return 0
 	# Load it exactly as the service will: as the service user, through the app's own parser.
@@ -1782,7 +1838,7 @@ print(
 )
 PY
 	chmod 0644 "$check_py"
-	check=$(as_service_user "LANSCAPE_DATA_DIR='$DATA_DIR' '$VENV/bin/python' -I '$check_py'") || {
+	check=$(as_service_user "LANSCAPE_DATA_DIR='$DATA_DIR' '$(app_python)' -I '$check_py'") || {
 		rm -f "$check_py"
 		die "the app cannot load config.toml"
 	}
@@ -1791,7 +1847,12 @@ PY
 }
 
 run_as_service_user() {
-	as_service_user "LANSCAPE_DATA_DIR='$DATA_DIR' '$VENV/bin/$APP' $1"
+	if release_mode; then
+		# A release's console script names the build directory's python: run the module.
+		as_service_user "LANSCAPE_DATA_DIR='$DATA_DIR' '$(app_python)' -m lanscape_atlas $1"
+	else
+		as_service_user "LANSCAPE_DATA_DIR='$DATA_DIR' '$VENV/bin/$APP' $1"
+	fi
 }
 
 # as_service_user COMMAND: run a shell command line as $SVC_USER.
@@ -1814,6 +1875,7 @@ fetch_oui() {
 
 migrate_db() {
 	step "Database migration"
+	skip_in_release "the migration (the app migrates when it starts)" && return 0
 	if [ "$DRY_RUN" = 1 ]; then
 		note "(dry-run) would: $APP migrate (as $SVC_USER)"
 		return 0
@@ -1879,7 +1941,12 @@ install_oui_job() {
 #!/bin/sh
 # Installed by deploy/setup-alpine.sh: refresh the IEEE vendor list weekly.
 # To turn it off, set UPDATE_OUI_WEEKLY=false in $DEFAULT_ENV_FILE and re-run the script.
-su -s /bin/sh $SVC_USER -c '$VENV/bin/$APP update-oui' >>$LOG_FILE 2>&1
+# It runs the release ha-deploy deployed ($PREFIX/current) when there is one, else the
+# installer's virtualenv. A release runs the module: its console script names the python of
+# the directory it was built in.
+cmd='$VENV/bin/$APP update-oui'
+[ ! -e $PREFIX/current ] || cmd='$PREFIX/current/venv/bin/python -m lanscape_atlas update-oui'
+su -s /bin/sh $SVC_USER -c "\$cmd" >>$LOG_FILE 2>&1
 EOF
 	act "mkdir $(dirname "$PERIODIC_FILE")" install -d -m 0755 "$(dirname "$PERIODIC_FILE")"
 	install_if_changed "$job" "$PERIODIC_FILE" 0755
@@ -1893,6 +1960,22 @@ EOF
 install_service_files() {
 	step "OpenRC service, log rotation and weekly vendor list"
 	install_oui_job
+	if release_mode; then
+		# ha-deploy installs the release's init script on every deploy.
+		note "$INIT_FILE: installed by ha-deploy from the release, left as it is"
+		act "mkdir $(dirname "$LOGROTATE_FILE")" install -d -m 0755 "$(dirname "$LOGROTATE_FILE")"
+		if [ -f "$PREFIX/current/deploy/logrotate/$APP" ]; then
+			install_if_changed "$PREFIX/current/deploy/logrotate/$APP" "$LOGROTATE_FILE" 0644
+		else
+			warn "the release has no deploy/logrotate/$APP; $LOGROTATE_FILE is left as it is"
+		fi
+		if in_default_runlevel "$APP"; then
+			note "$APP is in the default runlevel"
+		else
+			act "rc-update add $APP default" rc-update add "$APP" default
+		fi
+		return 0
+	fi
 	if [ ! -f "$SRC/deploy/openrc/$APP" ]; then
 		[ "$DRY_RUN" = 1 ] || die "$SRC/deploy/openrc/$APP is missing"
 		note "(dry-run) would: install the init script and logrotate config from the checkout"
@@ -1928,6 +2011,21 @@ except OSError as exc:
 
 start_service() {
 	step "Start service"
+	if release_mode; then
+		if [ "$CONF_CHANGED" = 0 ]; then
+			note "$APP is left as it is (config.toml unchanged; ha-deploy restarts it on a deploy)"
+			return 0
+		fi
+		if [ "$(service_status)" != running ]; then
+			note "config.toml changed; $APP is not running, so it reads it when it next starts"
+			return 0
+		fi
+		SVC_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+		note "rc-service $APP restart (config.toml changed)"
+		rc-service "$APP" restart
+		SVC_STARTED=1
+		return 0
+	fi
 	if [ "$DRY_RUN" = 1 ]; then
 		if have_python; then
 			if reason=$(port_free); then
@@ -1951,6 +2049,7 @@ start_service() {
 	note "rc-service $APP start"
 	rc-service "$APP" start
 	STOPPED=0
+	SVC_STARTED=1
 }
 
 # The token is read from config.toml inside python and sent as a header; it is never
@@ -2059,6 +2158,10 @@ PY
 
 smoke_test() {
 	step "Smoke test"
+	if release_mode && [ "$SVC_STARTED" = 0 ]; then
+		note "not restarted, so not tested (ha-deploy checks /healthz after each deploy)"
+		return 0
+	fi
 	if [ "$DRY_RUN" = 1 ]; then
 		note "(dry-run) would: query /healthz, then /api/v1/collectors and /api/v1/devices with the token, then tail $LOG_FILE"
 		return 0

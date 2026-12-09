@@ -1,0 +1,42 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the
+# health URL and the pins this file must stay inside are in the deploy host's own registry.
+# deploy/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and rollback with it.
+schema = 1
+service_user = "lanscape"
+services = ["lanscape-atlas"]
+# The same list as install_packages in deploy/setup-alpine.sh (tests/test_release.py compares
+# them). python3 and py3-pip build and run the venv; arp-scan, nmap, and nmap's script engine
+# (nmap-nselibs, nmap-scripts: the deep scan's -sV) are what the collectors run; git and
+# logrotate are the installer's. Every Python dependency ships a musl wheel, so no compiler.
+apk_packages = ["python3", "py3-pip", "arp-scan", "nmap", "nmap-nselibs", "nmap-scripts", "git", "logrotate"]
+# The database, floor plan images, oui.csv, and config.toml (rendered by the installer from
+# /etc/lanscape-atlas/setup.env). Snapshotted before every deploy and put back after a failed one.
+data_dirs = ["/var/lib/lanscape-atlas"]
+# The installer's own pre-upgrade archives of the database and floor plans: copies of what the
+# snapshot already holds.
+snapshot_exclude = ["/var/lib/lanscape-atlas/backups"]
+build = ["sh", "deploy/build.sh"]
+# The app opens the database and migrates it before it answers, then starts the scheduler.
+health_timeout_s = 120
+# Changes to these alone don't change what runs, so they don't need a deploy.
+ignore_paths = [
+    ".github",
+    ".gitignore",
+    ".pre-commit-config.yaml",
+    "CHANGELOG.md",
+    "README.md",
+    "deploy/esphome",
+    "deploy/rehearse.sh",
+    "deploy/setup-alpine.sh",
+    "deploy/setup.env.example",
+    "docs",
+    "scripts",
+    "tests",
+]
+
+# No migrate: the app migrates its schema when it starts. No [[cron]]: the weekly update-oui
+# job is the installer's (/etc/periodic/weekly/lanscape-atlas-update-oui), and it runs the
+# release that /opt/lanscape-atlas/current points at.
+[init_scripts]
+lanscape-atlas = "deploy/openrc/lanscape-atlas"

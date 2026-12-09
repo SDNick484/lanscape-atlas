@@ -1471,7 +1471,12 @@ def test_healthz_ok_without_background_work(client: TestClient) -> None:
     """start_background=False (how tests build the app) has no scheduler by design."""
     r = client.get("/healthz")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "database": "ok", "scheduler": "disabled"}
+    assert r.json() == {
+        "status": "ok",
+        "database": "ok",
+        "scheduler": "disabled",
+        "commit": None,
+    }
     assert r.headers["cache-control"] == "no-store"
     assert "default-src 'self'" in r.headers["content-security-policy"]
 
@@ -1498,7 +1503,12 @@ def test_healthz_503_when_the_scheduler_is_not_running(app: FastAPI, sched: _Sch
         app.state.scheduler = sched
         r = c.get("/healthz")
     assert r.status_code == 503
-    assert r.json() == {"status": "unavailable", "database": "ok", "scheduler": "stopped"}
+    assert r.json() == {
+        "status": "unavailable",
+        "database": "ok",
+        "scheduler": "stopped",
+        "commit": None,
+    }
 
 
 def test_healthz_503_when_the_database_errors(
@@ -1508,7 +1518,12 @@ def test_healthz_503_when_the_database_errors(
     with TestClient(app) as c:
         r = c.get("/healthz")
     assert r.status_code == 503
-    assert r.json() == {"status": "unavailable", "database": "unavailable", "scheduler": "disabled"}
+    assert r.json() == {
+        "status": "unavailable",
+        "database": "unavailable",
+        "scheduler": "disabled",
+        "commit": None,
+    }
     assert "locked" not in r.text  # no error text, only the state
 
 
@@ -1538,6 +1553,24 @@ def test_healthz_503_when_the_database_lock_is_stuck(
         t.join()
     assert r.status_code == 503
     assert r.json()["database"] == "unavailable"
+
+
+def test_healthz_reports_the_release_commit_on_every_request(
+    app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ha-deploy's release mode: ``commit`` is line 1 of the release's COMMIT, never cached."""
+    release = tmp_path / "COMMIT"
+    release.write_text("0123456789abcdef0123456789abcdef01234567\nSDNick484/lanscape-atlas\n")
+    monkeypatch.setattr(build_info, "RELEASE_COMMIT_FILE", release)
+    with TestClient(app) as c:
+        assert c.get("/healthz").json()["commit"] == "0123456789abcdef0123456789abcdef01234567"
+        release.write_text("1" * 40 + "\n")
+        assert c.get("/healthz").json()["commit"] == "1" * 40
+        # a 503 still says which code runs
+        app.state.background = True
+        app.state.scheduler = None
+        r = c.get("/healthz")
+    assert r.status_code == 503 and r.json()["commit"] == "1" * 40
 
 
 def test_healthz_needs_no_token_but_passes_the_host_check(

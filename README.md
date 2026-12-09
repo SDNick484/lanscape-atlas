@@ -210,6 +210,47 @@ by an address other than `bind_host` (for example with `bind_host = "0.0.0.0"`),
 **before** upgrading; otherwise the app answers `421` until you do. The refused name
 is in the `421` response and, once per name, in the log.
 
+## Release mode
+
+[ha-deploy](https://github.com/SDNick484/ha-deploy) can deploy this repo instead of the
+installer: it builds every green merge to `main`, snapshots the data, restarts the service,
+checks `/healthz`, and rolls back by itself when the new commit does not answer with its own
+SHA. What it needs is in the repo:
+
+- `deploy/app.toml`, the manifest: service `lanscape-atlas`, user `lanscape`, data
+  `/var/lib/lanscape-atlas` (the installer's `backups/` left out of the snapshots), and the
+  same Alpine packages as the installer (`tests/test_release.py` compares them).
+- `deploy/build.sh` builds a release as an unprivileged user: a `venv --copies` with the app
+  and the versions in `constraints.txt`, `config.example.toml`, and the logrotate file. ha-deploy
+  installs it as `/opt/lanscape-atlas/releases/<sha>` and points `/opt/lanscape-atlas/current`
+  at it.
+- `deploy/openrc/lanscape-atlas` runs `current/venv/bin/python -m lanscape_atlas serve` from
+  `/opt/lanscape-atlas/current` once that exists (else the installer's `/opt/lanscape-atlas/venv`),
+  with the same ambient capabilities as before.
+- `/healthz` reports `commit`, the first line of the release's `COMMIT` (else the installer's
+  stamp), read on every request.
+- `deploy/rehearse.sh`, the CI `release` job, runs the installer, then a real adopt, deploy, and
+  rollback with ha-deploy in an Alpine container. ha-deploy waits for that check.
+
+The health URL in the ha-deploy registry is the address the service listens on. The installer
+binds `BIND_HOST`, the LAN address, so `127.0.0.1` does not answer: use
+`http://<BIND_HOST>:8720/healthz` (the Host check always accepts `bind_host`). Only with
+`BIND_HOST=0.0.0.0` does loopback answer as well.
+
+Once `/opt/lanscape-atlas/current` exists, `setup-alpine.sh` steps aside for the code. It no
+longer checks out, builds, installs, backs up, migrates, stops, or starts anything for a new
+version, refuses `--restore` and `--ref` (rollback is ha-deploy's), and leaves
+`/etc/init.d/lanscape-atlas` to ha-deploy. It still installs packages, keeps the service user
+and data directory, renders `config.toml` from `setup.env` (and restarts the service only when
+that file changed), and installs log rotation and the weekly `update-oui` job, which runs the
+release. Keep using it for settings: edit `setup.env` and run it again.
+
+After adoption, `/opt/lanscape-atlas/src`, `venv`, and `.deployed-commit` are no longer used
+and can be removed. A hand-made `update-oui` line in `/etc/crontabs/root` (the manual install)
+still names `venv/bin/lanscape-atlas`: replace it with
+`/opt/lanscape-atlas/current/venv/bin/python -m lanscape_atlas update-oui` first, or remove it
+and let the installer add the weekly job.
+
 ## Backup and restore
 
 ```sh
@@ -717,9 +758,10 @@ the list was cut:
 
 The version is set once, in `__version__` in `src/lanscape_atlas/__init__.py`. The package
 metadata (Hatch reads it there), the MCP server, the OpenAPI description and the Status page
-all use that value. The Status page and `GET /api/v1/status` also show the commit the installer
-deployed, read from `/opt/lanscape-atlas/.deployed-commit`. The commit is shown as unknown when
-that file is missing or unreadable, which is the case for a source checkout. Release notes are
+all use that value. The Status page, `GET /api/v1/status`, and `/healthz` also show the commit
+that was deployed: the first line of `COMMIT` in the release under [release mode](#release-mode),
+else the installer's `/opt/lanscape-atlas/.deployed-commit`. The commit is shown as unknown when
+neither is there or readable, which is the case for a source checkout. Release notes are
 in [CHANGELOG.md](CHANGELOG.md).
 
 ## HTTP API: health and metrics
@@ -732,12 +774,14 @@ Prometheus text. Both still pass the `Host` check (`allowed_hosts`).
 and 503 otherwise. It never needs the bearer token and returns no inventory data:
 
 ```json
-{"status": "ok", "database": "ok", "scheduler": "running"}
+{"status": "ok", "database": "ok", "scheduler": "running", "commit": "0123456789abcdef0123456789abcdef01234567"}
 ```
 
 `database` is `ok` or `unavailable` (no answer within 2 s, or an error); `scheduler` is
-`running`, or `stopped` while it is starting up or shutting down. The OpenRC init script and
-the installer's smoke test use it.
+`running`, or `stopped` while it is starting up or shutting down. `commit` is the deployed
+commit (see [Version](#version)), or `null` when none is recorded; a 503 carries it too. The
+OpenRC init script, the installer's smoke test, and ha-deploy ([release mode](#release-mode))
+use it.
 
 `GET /metrics` is Prometheus text format 0.0.4, written by hand (no dependency). It reveals
 counts, so it needs `Authorization: Bearer <api_token>` when `api_token` is set (a scrape job
