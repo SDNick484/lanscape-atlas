@@ -209,6 +209,12 @@ HA_URL=""
 HA_TOKEN=""
 HA_VERIFY_TLS="true"
 BLE_CANDIDATE_MIN_RSSI=""
+NOTIFY_URL=""
+NOTIFY_KIND=""
+NOTIFY_SECRET=""
+NOTIFY_EVENTS=""
+NOTIFY_RANDOM_MACS=""
+NOTIFY_QUIET_HOURS=""
 UPDATE_OUI_WEEKLY="true"
 
 # ------------------------------------------------------------------ output
@@ -496,6 +502,12 @@ load_env() {
 		HA_TOKEN) HA_TOKEN=$val ;;
 		HA_VERIFY_TLS) HA_VERIFY_TLS=$val ;;
 		BLE_CANDIDATE_MIN_RSSI) BLE_CANDIDATE_MIN_RSSI=$val ;;
+		NOTIFY_URL) NOTIFY_URL=$val ;;
+		NOTIFY_KIND) NOTIFY_KIND=$val ;;
+		NOTIFY_SECRET) NOTIFY_SECRET=$val ;;
+		NOTIFY_EVENTS) NOTIFY_EVENTS=$val ;;
+		NOTIFY_RANDOM_MACS) NOTIFY_RANDOM_MACS=$val ;;
+		NOTIFY_QUIET_HOURS) NOTIFY_QUIET_HOURS=$val ;;
 		UPDATE_OUI_WEEKLY) UPDATE_OUI_WEEKLY=$val ;;
 		*) problem "$ENV_FILE:$n: unknown key '$key'" ;;
 		esac
@@ -522,6 +534,33 @@ is_dbm() {
 	else
 		[ "$dbm_digits" -le 127 ]
 	fi
+}
+
+# is_hhmm VALUE: a 24-hour time, two digits each (07:00, 22:30).
+is_hhmm() {
+	case $1 in
+	[01][0-9]:[0-5][0-9] | 2[0-3]:[0-5][0-9]) return 0 ;;
+	esac
+	return 1
+}
+
+# notify_events_ok LIST: a comma separated list of new_device, online and offline, with
+# at least one entry (spaces around entries and repeats are allowed).
+notify_events_ok() {
+	ne_seen=0
+	ne_rest=$1,
+	while [ -n "$ne_rest" ]; do
+		ne_item=${ne_rest%%,*}
+		ne_rest=${ne_rest#*,}
+		ne_item=${ne_item#"${ne_item%%[![:space:]]*}"}
+		ne_item=${ne_item%"${ne_item##*[![:space:]]}"}
+		case $ne_item in
+		'') ;;
+		new_device | online | offline) ne_seen=1 ;;
+		*) return 1 ;;
+		esac
+	done
+	[ "$ne_seen" = 1 ]
 }
 
 validate_env() {
@@ -581,6 +620,37 @@ validate_env() {
 	if [ -n "$BLE_CANDIDATE_MIN_RSSI" ] && ! is_dbm "$BLE_CANDIDATE_MIN_RSSI"; then
 		problem "BLE_CANDIDATE_MIN_RSSI must be a whole number of dBm from -127 to 0 (e.g. -80)"
 	fi
+	# The URL's finer points (host, no user or password, no #fragment, an ntfy topic) and
+	# NOTIFY_SECRET's characters are checked where config.toml is rendered.
+	if [ -n "$NOTIFY_URL" ]; then
+		case $NOTIFY_URL in
+		http://* | https://*) ;;
+		*) problem "NOTIFY_URL must start with http:// or https://" ;;
+		esac
+		case $NOTIFY_URL in
+		*[[:space:]]*) problem "NOTIFY_URL must not contain whitespace" ;;
+		esac
+		case $NOTIFY_KIND in
+		'' | webhook | ntfy) ;;
+		*) problem "NOTIFY_KIND must be webhook or ntfy" ;;
+		esac
+		if [ -n "$NOTIFY_EVENTS" ] && ! notify_events_ok "$NOTIFY_EVENTS"; then
+			problem "NOTIFY_EVENTS must be a comma separated list of new_device, online and offline"
+		fi
+		case $NOTIFY_RANDOM_MACS in
+		'' | true | false) ;;
+		*) problem "NOTIFY_RANDOM_MACS must be true or false" ;;
+		esac
+		if [ -n "$NOTIFY_QUIET_HOURS" ]; then
+			qh_start=${NOTIFY_QUIET_HOURS%%-*}
+			qh_end=${NOTIFY_QUIET_HOURS#*-}
+			if ! is_hhmm "$qh_start" || ! is_hhmm "$qh_end" || [ "$qh_start" = "$qh_end" ]; then
+				problem "NOTIFY_QUIET_HOURS must look like 22:00-07:00 (24-hour, start and end differ)"
+			fi
+		fi
+	elif [ -n "$NOTIFY_KIND$NOTIFY_SECRET$NOTIFY_EVENTS$NOTIFY_RANDOM_MACS$NOTIFY_QUIET_HOURS" ]; then
+		problem "NOTIFY_URL is required when another NOTIFY_ key is set"
+	fi
 	case $UPDATE_OUI_WEEKLY in
 	true | false) ;;
 	*) problem "UPDATE_OUI_WEEKLY must be true or false" ;;
@@ -638,6 +708,9 @@ render_config() {
 		CFG_ROUTER_USE_SSL=$ROUTER_USE_SSL CFG_ASUS_INTERVAL=$ASUSROUTER_INTERVAL_S \
 		CFG_HA_URL=$HA_URL CFG_HA_TOKEN=$HA_TOKEN CFG_HA_VERIFY_TLS=$HA_VERIFY_TLS \
 		CFG_BLE_MIN_RSSI=$BLE_CANDIDATE_MIN_RSSI \
+		CFG_NOTIFY_URL=$NOTIFY_URL CFG_NOTIFY_KIND=$NOTIFY_KIND CFG_NOTIFY_SECRET=$NOTIFY_SECRET \
+		CFG_NOTIFY_EVENTS=$NOTIFY_EVENTS CFG_NOTIFY_RANDOM_MACS=$NOTIFY_RANDOM_MACS \
+		CFG_NOTIFY_QUIET_HOURS=$NOTIFY_QUIET_HOURS \
 		CFG_DATA_DIR=$DATA_DIR CFG_OWNER=${4:-} python3 -I - <<'PY'
 import grp
 import hashlib
@@ -649,6 +722,7 @@ import secrets
 import stat
 import sys
 import tomllib
+from urllib.parse import urlsplit
 
 env = os.environ
 lines = open(env["CFG_EXAMPLE"], encoding="utf-8").read().splitlines()
@@ -670,6 +744,12 @@ SETUP_ENV_KEYS = {
     "home_assistant.token": "HA_TOKEN",
     "home_assistant.verify_tls": "HA_VERIFY_TLS",
     "bluetooth.candidate_min_rssi": "BLE_CANDIDATE_MIN_RSSI",
+    "notify.url": "NOTIFY_URL",
+    "notify.kind": "NOTIFY_KIND",
+    "notify.secret": "NOTIFY_SECRET",
+    "notify.events": "NOTIFY_EVENTS",
+    "notify.random_macs": "NOTIFY_RANDOM_MACS",
+    "notify.quiet_hours": "NOTIFY_QUIET_HOURS",
 }
 written = set()  # dotted keys set_key wrote in this run
 
@@ -754,6 +834,61 @@ min_rssi = int(env["CFG_BLE_MIN_RSSI"]) if env["CFG_BLE_MIN_RSSI"] else None
 if min_rssi is not None:
     set_key("bluetooth", "candidate_min_rssi", str(min_rssi))
 
+# The example ships [notify] commented out too. Keys setup.env leaves empty stay commented,
+# so the app's defaults apply. The same checks as lanscape_atlas.config, which this process
+# cannot import: a bad value must stop the installer, not the service after a restart.
+notify_on = bool(env["CFG_NOTIFY_URL"])
+want_notify = None
+if notify_on:
+    n_url = env["CFG_NOTIFY_URL"]
+    n_kind = env["CFG_NOTIFY_KIND"] or "webhook"
+    try:
+        parts = urlsplit(n_url)
+        _ = parts.port
+    except ValueError:
+        sys.exit("NOTIFY_URL is not a valid URL")
+    if not parts.hostname:
+        sys.exit("NOTIFY_URL has no host")
+    if parts.username is not None or parts.password is not None:
+        sys.exit("NOTIFY_URL must not contain a user or password; put a token in NOTIFY_SECRET")
+    if parts.fragment:
+        sys.exit("NOTIFY_URL must not have a #fragment")
+    if n_kind == "ntfy":
+        topic = parts.path.rstrip("/").rsplit("/", 1)[-1]
+        if parts.query or not re.fullmatch(r"[-_A-Za-z0-9]{1,64}", topic):
+            sys.exit(
+                "NOTIFY_URL must be an ntfy topic URL such as https://ntfy.example.com/atlas "
+                "(topic: letters, digits, - and _; no query)"
+            )
+    n_secret = env["CFG_NOTIFY_SECRET"]
+    if n_secret and not (
+        n_secret.isascii() and n_secret.isprintable() and n_secret.strip() == n_secret
+    ):
+        sys.exit("NOTIFY_SECRET must be printable ASCII without surrounding spaces")
+    header = re.compile(r"^#\s*\[notify\]\s*$")
+    for i, line in enumerate(lines):
+        if header.match(line):
+            lines[i] = "[notify]"
+            break
+    else:
+        sys.exit("config.example.toml has no '# [notify]'; update deploy/setup-alpine.sh")
+    want_notify = {"url": n_url, "kind": n_kind}
+    set_key("notify", "url", lit(n_url), commented=True)
+    set_key("notify", "kind", lit(n_kind), commented=True)
+    if n_secret:
+        want_notify["secret"] = n_secret
+        set_key("notify", "secret", lit(n_secret), commented=True)
+    if env["CFG_NOTIFY_EVENTS"]:
+        items = [e.strip() for e in env["CFG_NOTIFY_EVENTS"].split(",") if e.strip()]
+        want_notify["events"] = list(dict.fromkeys(items))
+        set_key("notify", "events", json.dumps(want_notify["events"]), commented=True)
+    if env["CFG_NOTIFY_RANDOM_MACS"]:
+        want_notify["random_macs"] = env["CFG_NOTIFY_RANDOM_MACS"] == "true"
+        set_key("notify", "random_macs", env["CFG_NOTIFY_RANDOM_MACS"], commented=True)
+    if env["CFG_NOTIFY_QUIET_HOURS"]:
+        want_notify["quiet_hours"] = env["CFG_NOTIFY_QUIET_HOURS"]
+        set_key("notify", "quiet_hours", lit(env["CFG_NOTIFY_QUIET_HOURS"]), commented=True)
+
 unlisted = written - SETUP_ENV_KEYS.keys() - {"data_dir"}
 if unlisted:
     sys.exit(f"SETUP_ENV_KEYS lacks {sorted(unlisted)}; update deploy/setup-alpine.sh")
@@ -794,6 +929,8 @@ if cfg.get("home_assistant") != want_ha:
     sys.exit("rendered config.toml does not round-trip: home_assistant")
 if min_rssi is not None and cfg["bluetooth"]["candidate_min_rssi"] != min_rssi:
     sys.exit("rendered config.toml does not round-trip: bluetooth.candidate_min_rssi")
+if cfg.get("notify") != want_notify:
+    sys.exit("rendered config.toml does not round-trip: notify")
 
 
 def flat(table, prefix=""):
