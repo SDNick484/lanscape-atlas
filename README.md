@@ -705,7 +705,10 @@ server.
 To get a phone notification through the Home Assistant Companion app, create an automation
 with a **Webhook** trigger (POST, local only) and point atlas at it with `kind = "webhook"`
 and `url = "http://ADDRESS:8123/api/webhook/WEBHOOK_ID"`. Use a long random webhook ID: anyone
-on the LAN who knows it can trigger the automation. The automation can read every field of
+on the LAN who knows it can trigger the automation. Atlas always verifies TLS, so if Home Assistant
+serves HTTPS, use `https://` and the host name on its certificate (for example
+`https://ha.example.com/api/webhook/WEBHOOK_ID`), resolved to Home Assistant's LAN address:
+`local_only` refuses a request that arrives through a public proxy. The automation can read every field of
 the payload, for example:
 
 ```yaml
