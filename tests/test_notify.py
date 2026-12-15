@@ -8,13 +8,15 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from datetime import UTC, time, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from aiohttp import web
 
+from helpers.fake_hubitat import fixture_json
 from lanscape_atlas.config import NotifySettings, load_settings, parse_quiet_hours
 from lanscape_atlas.events import EventBus
 from lanscape_atlas.ingest import Ingestor
@@ -22,11 +24,14 @@ from lanscape_atlas.notify import (
     MAX_ATTEMPTS,
     QUEUE_SIZE,
     Notifier,
+    build_notice,
     in_quiet_hours,
     ntfy_publish_url,
 )
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.service import Service
+from lanscape_atlas.service.queries import DeviceSummary
+from lanscape_atlas.zwave.parse import HubitatPoll, parse_details, parse_rooms
 
 MAC_A = "00:00:5e:00:53:0a"
 MAC_B = "00:00:5e:00:53:0b"
@@ -293,6 +298,78 @@ async def test_first_start_inventory_is_not_announced(start, ing, clock):
     ing.ingest([obs(MAC_C, clock())])  # after the quiet period a newcomer is news
     await until(lambda: len(h.poster.calls) == 1)
     assert h.poster.events[0][0] == "new_device"
+
+
+def hub_poll(at: Any, *, without: tuple[int, ...] = ()) -> HubitatPoll:
+    """The Hubitat fixture poll at ``at``, without the listed Hubitat device ids."""
+    nodes = tuple(
+        n
+        for n in parse_details(fixture_json("hubitat_zwave_details.json"))
+        if n.device_id not in without
+    )
+    rooms, room_of, driver_of = parse_rooms(fixture_json("hubitat_rooms.json"))
+    return HubitatPoll(at, nodes, rooms, room_of, driver_of)
+
+
+async def test_zwave_new_device_notice(start, ing, clock):
+    """Spec 5.4: a Z-Wave device has no IP or MAC, so the detail is Z-Wave and its room."""
+    ing.ingest_zwave(hub_poll(clock(), without=(101,)))  # the baseline, not announced
+    h = await start()
+    ing.ingest_zwave(hub_poll(clock() + timedelta(minutes=2)))  # Light 1 joins
+    await until(lambda: len(h.poster.calls) == 1)
+    await h.idle()
+    (_, body, _) = h.poster.calls[0]
+    assert body["event"] == "new_device"
+    assert body["title"] == "New device on the network"
+    assert body["message"] == "Light 1 (Z-Wave, Room A)"
+    device = body["device"]
+    assert device["name"] == "Light 1"
+    assert device["ipv4"] is None and device["macs"] == []
+    assert device["vendor"] == "Zooz Zen76 S2 Switch"  # still in the payload, not the message
+    assert set(device) == {"id", "name", "type", "vendor", "ipv4", "macs", "online", "trust"}
+
+
+async def test_zwave_first_seen_not_treated_as_random(start, ing, clock, events):
+    """A Z-Wave first sighting has no MAC and is_random false: announced with random_macs off."""
+    ing.ingest_zwave(hub_poll(clock(), without=(110,)))
+    h = await start(notify_settings(random_macs=False))
+    ing.ingest_zwave(hub_poll(clock() + timedelta(minutes=2)))  # Light 10, in no room
+    await until(lambda: len(h.poster.calls) == 1)
+    first = [e.payload for e in events.recorded if e.name == "device.first_seen"]
+    assert len(first) == 1 and first[0]["mac"] is None and first[0]["is_random"] is False
+    assert h.poster.calls[0][1]["message"] == "Light 10 (Z-Wave)"
+
+
+def test_build_notice_detail_only_without_ip_or_mac():
+    """The Z-Wave detail stands in only when the device has no IP and no MAC."""
+    d = DeviceSummary(
+        id=1,
+        name="Light 1",
+        type="switch",
+        icon=None,
+        online=True,
+        ipv4=None,
+        macs=[],
+        vendor="Generic Switch",
+        place=None,
+        ap_node=None,
+        band=None,
+        service_count=0,
+        last_seen="2026-01-01T00:00:00Z",
+        trust="new",
+    )
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    assert build_notice("new_device", at, d).message == "Light 1 (Generic Switch)"
+    assert (
+        build_notice("new_device", at, d, zwave_detail="Z-Wave, Room A").message
+        == "Light 1 (Z-Wave, Room A)"
+    )
+    with_mac = replace(d, macs=[MAC_A])
+    assert (
+        build_notice("new_device", at, with_mac, zwave_detail="Z-Wave").message
+        == f"Light 1 ({MAC_A}, Generic Switch)"
+    )
+    assert build_notice("offline", at, d, zwave_detail="Z-Wave").message == "Light 1 went offline"
 
 
 # ------------------------------------------------------------------ online / offline

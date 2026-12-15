@@ -1,4 +1,4 @@
-"""Task 8: IP reuse, online/offline presence and observation pruning."""
+"""Task 8: IP reuse, online/offline presence and observation pruning; the Z-Wave freeze."""
 
 from __future__ import annotations
 
@@ -7,8 +7,11 @@ from datetime import timedelta
 import pytest
 
 from conftest import T0, dump_state
+from helpers.fake_hubitat import fixture_json
+from lanscape_atlas.clock import iso
 from lanscape_atlas.events import EVENT_OFFLINE, EVENT_ONLINE
 from lanscape_atlas.observation import Observation
+from lanscape_atlas.zwave.parse import HubitatPoll, parse_details, parse_rooms
 
 MAC_A = "00:00:5e:00:53:0a"
 MAC_B = "00:00:5e:00:53:0b"
@@ -439,3 +442,102 @@ def test_devices_still_go_online_while_the_sweep_is_held(ing, db, clock, bus):
     ing.hold_offline_sweep(["arp"])
     ing.ingest([obs(mac=MAC_A, seen_at=clock())])
     assert presence_events(bus) == [(EVENT_ONLINE, {"device_id": 1})]
+
+
+# ------------------------------------------------- Z-Wave presence freeze (Phase 5)
+
+
+def _hub_poll(at):
+    """The Hubitat fixture poll (ten Z-Wave devices) at ``at``."""
+    nodes = parse_details(fixture_json("hubitat_zwave_details.json"))
+    rooms, room_of, driver_of = parse_rooms(fixture_json("hubitat_rooms.json"))
+    return HubitatPoll(at, nodes, rooms, room_of, driver_of)
+
+
+def _zwave_device(db, hubitat_id):
+    return db.execute(
+        "select device_id from interface where kind = 'zwave' and address = ?",
+        (f"hubitat:{hubitat_id}",),
+    ).fetchone()[0]
+
+
+def _zwave_and_mac_devices(ing, db, clock):
+    """Ten Z-Wave devices, a MAC device, and Z-Wave device 101 also given a Wi-Fi interface.
+
+    Returns (Z-Wave-only device ids, the MAC device id, the mixed device id).
+    """
+    ing.ingest_zwave(_hub_poll(clock()))
+    ing.ingest([obs(mac=MAC_A, seen_at=clock())])
+    mac_device = db.execute(
+        "select device_id from interface where address = ?", (MAC_A,)
+    ).fetchone()[0]
+    mixed = _zwave_device(db, 101)
+    with db:
+        db.execute(
+            "insert into interface(device_id, kind, address, is_random, first_seen, last_seen)"
+            " values (?, 'wifi', ?, 0, ?, ?)",
+            (mixed, MAC_B, iso(clock()), iso(clock())),
+        )
+    zwave_only = [_zwave_device(db, h) for h in range(102, 111)]
+    return zwave_only, mac_device, mixed
+
+
+def test_zwave_freeze_defaults_off_and_follows_the_setter(ing):
+    assert not ing.zwave_frozen
+    ing.set_zwave_frozen(True)
+    assert ing.zwave_frozen
+    ing.set_zwave_frozen(False)
+    assert not ing.zwave_frozen
+
+
+@pytest.mark.parametrize("path", ["refresh_presence", "ingest"])
+def test_frozen_keeps_zwave_only_devices_online(ing, db, clock, bus, path):
+    """Spec 5.4: while the hub's polls fail, devices whose only interfaces are Z-Wave are
+    skipped by the offline sweep, in ``refresh_presence`` and in ``ingest`` alike. A device
+    with any other interface, even one that is also Z-Wave, goes offline as usual."""
+    zwave_only, mac_device, mixed = _zwave_and_mac_devices(ing, db, clock)
+    ing.set_zwave_frozen(True)
+    clock.advance(hours=3)
+    bus.recorded.clear()
+    if path == "ingest":
+        ing.ingest([])
+    else:
+        ing.refresh_presence()
+    assert presence_events(bus) == [
+        (EVENT_OFFLINE, {"device_id": d}) for d in sorted((mac_device, mixed))
+    ]
+    assert {online(db, d) for d in zwave_only} == {1}
+    # Thawed, the next sweep marks them offline.
+    ing.set_zwave_frozen(False)
+    ing.refresh_presence()
+    assert {online(db, d) for d in zwave_only} == {0}
+    assert sorted(p["device_id"] for _, p in presence_events(bus)[2:]) == sorted(zwave_only)
+
+
+def test_frozen_still_lets_zwave_devices_come_online(ing, db, clock, bus):
+    ing.ingest_zwave(_hub_poll(clock()))
+    clock.advance(hours=1)
+    ing.refresh_presence()
+    light1 = _zwave_device(db, 101)
+    assert online(db, light1) == 0
+    ing.set_zwave_frozen(True)
+    bus.recorded.clear()
+    ing.ingest_zwave(_hub_poll(clock()))
+    assert online(db, light1) == 1
+    assert (EVENT_ONLINE, {"device_id": light1}) in presence_events(bus)
+    assert not [e for e in presence_events(bus) if e[0] == EVENT_OFFLINE]
+
+
+def test_freeze_and_startup_hold_are_independent(ing, db, clock, bus):
+    """The startup hold holds every device; thawing Z-Wave does not end it."""
+    zwave_only, mac_device, mixed = _zwave_and_mac_devices(ing, db, clock)
+    clock.advance(hours=3)
+    bus.recorded.clear()
+    ing.hold_offline_sweep(["hubitat"])
+    ing.set_zwave_frozen(False)
+    ing.refresh_presence()
+    assert presence_events(bus) == []
+    ing.set_zwave_frozen(True)
+    ing.note_collector_run("hubitat")
+    ing.refresh_presence()
+    assert [p["device_id"] for _, p in presence_events(bus)] == sorted((mac_device, mixed))

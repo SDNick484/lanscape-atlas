@@ -92,6 +92,8 @@ class Ingestor:
         self._sweep_lock = threading.Lock()
         self._sweep_waiting: set[str] = set()
         self._sweep_deadline: datetime | None = None
+        # Z-Wave presence freeze (see set_zwave_frozen), under the same lock.
+        self._zwave_frozen = False
 
     # -------------------------------------------------------- presence timing
 
@@ -136,6 +138,23 @@ class Ingestor:
         Presence events published while this is False are online transitions only.
         """
         return not self.offline_sweep_waiting
+
+    def set_zwave_frozen(self, frozen: bool) -> None:
+        """Freeze (or thaw) Z-Wave presence: the scheduler's verdict on the last hub poll.
+
+        While frozen, no device whose interfaces are all Z-Wave is marked offline (spec 5.4):
+        a failed or rejected poll says nothing about the devices, and a hub that is
+        rebooting or unplugged must not send an offline alert for each of them. Devices
+        still come online, and every other device is swept as usual.
+        """
+        with self._sweep_lock:
+            self._zwave_frozen = frozen
+
+    @property
+    def zwave_frozen(self) -> bool:
+        """True while the last run of the ``hubitat`` collector failed."""
+        with self._sweep_lock:
+            return self._zwave_frozen
 
     # ------------------------------------------------------------------ public
 
@@ -505,14 +524,18 @@ class Ingestor:
 
         Caller holds the lock and owns the transaction. A device with no
         interfaces (a placeholder) is never online and never emits events. While
-        :attr:`offline_sweep_ready` is False no device is marked offline.
+        :attr:`offline_sweep_ready` is False no device is marked offline, and while
+        :attr:`zwave_frozen` is True no device whose interfaces are all Z-Wave is.
         """
         now = now if now is not None else self.clock()
         normal_cutoff = iso(now - self.grace)
         mobile_cutoff = iso(now - self.mobile_grace)
         sweep = self.offline_sweep_ready
+        frozen = self.zwave_frozen
+        # zwave_only: 1 when the device has interfaces and every one is Z-Wave.
         rows = self.conn.execute(
-            "SELECT d.id, d.type, d.online, max(i.last_seen) AS seen"
+            "SELECT d.id, d.type, d.online, max(i.last_seen) AS seen,"
+            " min(i.kind = 'zwave') AS zwave_only"
             " FROM device d LEFT JOIN interface i ON i.device_id = d.id"
             " GROUP BY d.id ORDER BY d.id"
         ).fetchall()
@@ -527,6 +550,8 @@ class Ingestor:
             is_online = str(row["seen"]) >= cutoff
             if is_online == was or (was and not sweep):
                 continue
+            if was and frozen and row["zwave_only"]:
+                continue  # the hub's last poll failed: it says nothing about this device
             self.conn.execute(
                 "UPDATE device SET online = ? WHERE id = ?", (int(is_online), device_id)
             )

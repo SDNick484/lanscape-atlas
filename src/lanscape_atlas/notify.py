@@ -45,6 +45,7 @@ from lanscape_atlas.events import EVENT_FIRST_SEEN, EVENT_OFFLINE, EVENT_ONLINE,
 from lanscape_atlas.ingest import Ingestor
 from lanscape_atlas.service import Service
 from lanscape_atlas.service import queries as q
+from lanscape_atlas.service import zwave_queries as zq
 
 log = logging.getLogger(__name__)
 
@@ -122,6 +123,7 @@ class _Candidate:
 class _DeviceInfo:
     summary: q.DeviceSummary
     notify_presence: bool
+    zwave_detail: str | None = None  # zwave_queries.notice_detail, for a device with no IP or MAC
 
 
 def target_label(settings: NotifySettings) -> str:
@@ -152,9 +154,16 @@ def _label(d: q.DeviceSummary) -> str:
     return d.name or d.vendor or (d.macs[0] if d.macs else f"device #{d.id}")
 
 
-def build_notice(event: str, at: datetime, d: q.DeviceSummary) -> Notice:
+def build_notice(
+    event: str, at: datetime, d: q.DeviceSummary, zwave_detail: str | None = None
+) -> Notice:
+    """The notice for ``event``. ``zwave_detail`` (``"Z-Wave, Room A"``) is the new-device
+    detail of a device with no IP and no MAC, in place of its vendor (the Hubitat driver)."""
     name = _label(d)
-    details = ", ".join(x for x in (d.ipv4, d.macs[0] if d.macs else None, d.vendor) if x)
+    if zwave_detail and not d.ipv4 and not d.macs:
+        details = zwave_detail
+    else:
+        details = ", ".join(x for x in (d.ipv4, d.macs[0] if d.macs else None, d.vendor) if x)
     if event == "new_device":
         title = "New device on the network"
         message = f"{name} ({details})" if details and name != details else name
@@ -406,14 +415,14 @@ class Notifier:
             self._known.pop(cand.device_id, None)
             return None
         if cand.online is None:
-            return build_notice(cand.event, cand.at, info.summary)
+            return build_notice(cand.event, cand.at, info.summary, info.zwave_detail)
         current = info.summary.online
         self._known[cand.device_id] = current
         if current != cand.online:
             return None  # changed back without an event reaching us; nothing held
         if not info.notify_presence or cand.event not in self.settings.events:
             return None
-        return build_notice(cand.event, cand.at, info.summary)
+        return build_notice(cand.event, cand.at, info.summary, info.zwave_detail)
 
     def _local(self, at: datetime) -> datetime:
         return at.astimezone(self.tz) if self.tz is not None else at.astimezone()
@@ -433,7 +442,10 @@ class Notifier:
                     summary = q.get_device(svc.conn, device_id, window_min=svc.ip_match_window_min)
                 except KeyError:
                     continue
-                out[device_id] = _DeviceInfo(summary, self._opted_in(device_id))
+                detail = None
+                if not summary.ipv4 and not summary.macs:
+                    detail = zq.notice_detail(svc.conn, device_id)
+                out[device_id] = _DeviceInfo(summary, self._opted_in(device_id), detail)
         return out
 
     def _opted_in(self, device_id: int) -> bool:
