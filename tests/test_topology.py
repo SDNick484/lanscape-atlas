@@ -14,13 +14,15 @@ from fastapi.testclient import TestClient
 
 from conftest import FixedClock
 from lanscape_atlas.clock import iso
-from lanscape_atlas.config import Settings
+from lanscape_atlas.config import HubitatSettings, Settings
 from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.service import Service
 from lanscape_atlas.web.app import create_app
+from lanscape_atlas.zwave.parse import HubitatPoll, parse_details, parse_rooms
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fake_house.json"
+FIXTURES = Path(__file__).parent / "fixtures"
 NODE_KEYS = {"id", "name", "type", "icon", "online", "placeholder", "place_id", "x", "y"}
 EDGE_KEYS = {"id", "source", "target", "kind", "manual"}
 
@@ -693,3 +695,143 @@ def test_rank_device_matches_is_reusable() -> None:
     assert len(rank_device_matches(rows, "cam", limit=2)) == 2
     assert rank_device_matches(rows, "   ") == []
     assert rank_device_matches(rows, "cam")[0] == {"device_id": 4, "name": "Cam a", "type": "other"}
+
+
+# ------------------------------------------------------------ Z-Wave tab (Phase 5, Task 11)
+
+
+def _zwave_app(
+    tmp_path: Path, db: sqlite3.Connection, clock: FixedClock, *, hubitat: bool = True, **kw: Any
+) -> FastAPI:
+    settings = Settings(
+        data_dir=tmp_path,
+        allowed_hosts=("testserver",),
+        hubitat=HubitatSettings(url="http://192.0.2.20") if hubitat else None,
+        **kw,
+    )
+    app = create_app(settings, conn=db, clock=clock, start_background=False)
+    assert app.state.ingestor.ingest(_observations()).dropped == 0
+    if not hubitat:
+        return app
+    details = json.loads((FIXTURES / "hubitat_zwave_details.json").read_text())
+    rooms, room_of, driver_of = parse_rooms(
+        json.loads((FIXTURES / "hubitat_rooms.json").read_text())
+    )
+    poll = HubitatPoll(clock(), tuple(parse_details(details)), rooms, room_of, driver_of)
+    app.state.ingestor.ingest_zwave(poll)
+    return app
+
+
+@pytest.fixture
+def zw_client(tmp_path: Path, db: sqlite3.Connection, clock: FixedClock) -> Iterator[TestClient]:
+    with TestClient(_zwave_app(tmp_path, db, clock)) as c:
+        yield c
+
+
+def test_zwave_data_route_shape(tmp_path: Path, db: sqlite3.Connection, clock: FixedClock) -> None:
+    """The page route returns the API's mesh JSON and needs no bearer token."""
+    token = "test-api-token-123"
+    with TestClient(_zwave_app(tmp_path, db, clock, api_token=token)) as c:
+        assert c.get("/api/v1/zwave/mesh").status_code == 401
+        r = c.get("/topology/zwave/data")
+        assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
+        body = r.json()
+        api = c.get("/api/v1/zwave/mesh", headers={"Authorization": f"Bearer {token}"}).json()
+        assert body == api
+        assert set(body) == {"nodes", "hops", "hub_device_id", "left", "ghosts"}
+        keys = {n["key"] for n in body["nodes"]}
+        assert "hub" in keys and len(keys) == 12  # ten devices, the hub, and one ghost
+        assert body["hops"] and all({h["a"], h["b"]} <= keys for h in body["hops"])
+        assert [g["node_id"] for g in body["ghosts"]] and body["ghosts"][0]["first_seen"]
+        assert c.post("/topology/zwave/data").status_code in (403, 405)
+        r = c.get("/topology/zwave/data", headers={"Host": "evil.example"})
+        assert r.status_code == 421
+
+
+def test_zwave_data_without_hubitat_is_only_the_hub(
+    tmp_path: Path, db: sqlite3.Connection, clock: FixedClock
+) -> None:
+    with TestClient(_zwave_app(tmp_path, db, clock, hubitat=False)) as c:
+        r = c.get("/topology/zwave/data")
+        assert r.status_code == 200
+        assert [n["key"] for n in r.json()["nodes"]] == ["hub"]
+
+
+def test_zwave_tab_hidden_without_hubitat(
+    tmp_path: Path, db: sqlite3.Connection, clock: FixedClock
+) -> None:
+    with TestClient(_zwave_app(tmp_path, db, clock, hubitat=False)) as c:
+        html = c.get("/topology").text
+    assert 'id="topo-tab-zwave"' not in html and 'id="topo-zwave"' not in html
+    assert 'id="topo-tab-network"' not in html  # no tab strip for a single view
+    assert 'id="cy"' in html
+
+
+def test_zwave_tab_shown_with_hubitat(zw_client: TestClient) -> None:
+    html = zw_client.get("/topology").text
+    assert 'role="tablist"' in html
+    assert 'id="topo-tab-network"' in html and 'id="topo-tab-zwave"' in html
+    assert 'id="cy-zwave"' in html and 'id="topo-zwave"' in html
+    assert html.index('id="cy"') < html.index('id="cy-zwave"')
+    # No inline script or style: the CSP blocks both.
+    assert "<style" not in html
+
+
+def _zwave_only_ids(db: sqlite3.Connection) -> set[int]:
+    return {
+        int(r[0])
+        for r in db.execute(
+            "SELECT DISTINCT device_id FROM interface WHERE kind = 'zwave' AND device_id NOT IN"
+            " (SELECT device_id FROM interface WHERE kind != 'zwave')"
+        )
+    }
+
+
+def test_zwave_devices_stay_off_the_network_graph(
+    zw_client: TestClient, db: sqlite3.Connection
+) -> None:
+    """A Z-Wave switch has type "switch", which the network graph draws as a network switch.
+
+    Z-Wave-only devices are left out of ``/topology/data`` (and its search), and the edges
+    that touch them with them, so the two graphs never mix.
+    """
+    zw = _zwave_only_ids(db)
+    assert len(zw) == 10
+    marks = ",".join("?" * len(zw))
+    types = {r[0] for r in db.execute(f"SELECT type FROM device WHERE id IN ({marks})", sorted(zw))}
+    assert "switch" in types
+    graph = _graph(zw_client)
+    ids = {n["id"] for n in graph["nodes"]}
+    assert ids.isdisjoint(zw)
+    assert ids == {int(r[0]) for r in db.execute("SELECT id FROM device")} - zw
+    assert all(e["source"] in ids and e["target"] in ids for e in graph["edges"])
+    # The same device is on the Z-Wave side.
+    mesh = zw_client.get("/topology/zwave/data").json()
+    drawn = {n["device_id"] for n in mesh["nodes"] if n["device_id"]}
+    assert drawn - {mesh["hub_device_id"]} == zw
+    name = db.execute("SELECT name FROM device WHERE id = ?", (sorted(zw)[0],)).fetchone()[0]
+    assert zw_client.get("/topology/search", params={"q": name}).json() == []
+
+
+def test_hubitat_hub_with_an_ip_interface_stays_on_the_network_graph(
+    zw_client: TestClient, db: sqlite3.Connection, clock: FixedClock
+) -> None:
+    """Only devices with no interface but Z-Wave ones move: one with an IP interface stays."""
+    zw = _zwave_only_ids(db)
+    dev = sorted(zw)[0]
+    now = iso(clock())
+    with db:
+        db.execute(
+            "INSERT INTO interface(device_id, kind, address, first_seen, last_seen)"
+            " VALUES (?, 'ethernet', '00:00:5e:00:53:21', ?, ?)",
+            (dev, now, now),
+        )
+    assert dev in {n["id"] for n in _graph(zw_client)["nodes"]}
+
+
+def test_api_topology_is_unchanged_by_zwave(zw_client: TestClient, db: sqlite3.Connection) -> None:
+    """Only the page route filters: the API and MCP topology still list every device."""
+    api = zw_client.get("/api/v1/topology").json()
+    assert {n["id"] for n in api["nodes"]} == {
+        int(r[0]) for r in db.execute("SELECT id FROM device")
+    }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import socket
 import threading
 import time
@@ -13,15 +14,17 @@ from typing import Any, NamedTuple
 import pytest
 
 from conftest import FixedClock
-from lanscape_atlas.config import Settings
+from lanscape_atlas.config import HubitatSettings, Settings
 from lanscape_atlas.events import EVENT_OFFLINE, EVENT_ONLINE, Event
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.service import Service
 from lanscape_atlas.web.app import create_app
+from lanscape_atlas.zwave.parse import HubitatPoll, parse_details, parse_rooms
 
 pytest.importorskip("playwright.sync_api")
 
-FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "fake_house.json"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+FIXTURE = FIXTURES / "fake_house.json"
 MARKUP_NAME = "<b>x</b>"
 
 
@@ -38,6 +41,16 @@ class World(NamedTuple):
 
 @pytest.fixture
 def world(tmp_path: Any, clock: FixedClock) -> Iterator[World]:
+    yield from _serve(tmp_path, clock, hubitat=False)
+
+
+@pytest.fixture
+def zworld(tmp_path: Any, clock: FixedClock) -> Iterator[World]:
+    """The same house with Hubitat configured and the Z-Wave fixture poll ingested."""
+    yield from _serve(tmp_path, clock, hubitat=True)
+
+
+def _serve(tmp_path: Any, clock: FixedClock, *, hubitat: bool) -> Iterator[World]:
     uvicorn = pytest.importorskip("uvicorn")
     from lanscape_atlas.store.db import migrate, open_db
 
@@ -46,7 +59,11 @@ def world(tmp_path: Any, clock: FixedClock) -> Iterator[World]:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    settings = Settings(data_dir=tmp_path, allowed_hosts=(f"127.0.0.1:{port}",))
+    settings = Settings(
+        data_dir=tmp_path,
+        allowed_hosts=(f"127.0.0.1:{port}",),
+        hubitat=HubitatSettings(url="http://192.0.2.20") if hubitat else None,
+    )
     app = create_app(settings, conn=conn, clock=clock, start_background=False)
     server = uvicorn.Server(
         uvicorn.Config(
@@ -69,6 +86,14 @@ def world(tmp_path: Any, clock: FixedClock) -> Iterator[World]:
     svc: Service = app.state.service
     with svc.lock:
         ids = [int(r[0]) for r in conn.execute("SELECT id FROM device ORDER BY id")]
+    if hubitat:
+        details = json.loads((FIXTURES / "hubitat_zwave_details.json").read_text())
+        rooms, room_of, driver_of = parse_rooms(
+            json.loads((FIXTURES / "hubitat_rooms.json").read_text())
+        )
+        poll = HubitatPoll(clock(), tuple(parse_details(details)), rooms, room_of, driver_of)
+        app.state.ingestor.ingest_zwave(poll)
+    with svc.lock:
         client_dev = int(
             conn.execute(
                 "SELECT i.device_id FROM interface i JOIN interface ap ON ap.address = i.ap_node"
@@ -504,3 +529,228 @@ def test_live_refresh_does_not_drop_a_device_being_added(page: Any, world: World
     page.wait_for_timeout(1000)  # the event for that very write has come and gone
     assert page.evaluate(f"{CY}.nodes().length") == nodes + 1
     assert not errors
+
+
+# ------------------------------------------------------------ Z-Wave tab
+
+ZW = "window.atlasZwaveCy"
+
+
+def _open_zwave(page: Any, base: str) -> list[str]:
+    # Tall enough that the whole canvas is on screen: the tests click and drag on it.
+    page.set_viewport_size({"width": 1280, "height": 1400})
+    errors = _open(page, base)
+    page.click("#topo-tab-zwave")
+    page.wait_for_function(f"{ZW} && {ZW}.nodes().length > 0")
+    return errors
+
+
+def _zw_key(world: World, node_id: int) -> str:
+    """The graph key of a Z-Wave node (``dev:<device id>``), looked up by its node id."""
+    with world.svc.lock:
+        row = world.svc.conn.execute(
+            "SELECT i.device_id FROM zwave_state s JOIN interface i ON i.id = s.interface_id"
+            " WHERE s.node_id = ? AND s.in_mesh = 1",
+            (node_id,),
+        ).fetchone()
+    return f"dev:{int(row[0])}"
+
+
+def _zw_click(page: Any, key: str) -> None:
+    pos = page.evaluate(f"{ZW}.getElementById('{key}').renderedPosition()")
+    box = page.locator("#cy-zwave").bounding_box()
+    page.mouse.click(box["x"] + pos["x"], box["y"] + pos["y"])
+
+
+def test_no_zwave_tab_without_hubitat(page: Any, world: World) -> None:
+    _open(page, world.base)
+    assert page.locator("#topo-tab-zwave").count() == 0
+    assert page.locator("#topo-zwave").count() == 0
+    assert page.evaluate("window.atlasZwaveCy === undefined")
+
+
+def test_zwave_tab_renders_mesh(page: Any, zworld: World) -> None:
+    errors = _open(page, zworld.base)
+    # The Network tab is first, and the Z-Wave graph is not built until asked for.
+    assert page.get_attribute("#topo-tab-network", "aria-selected") == "true"
+    assert page.evaluate("window.atlasZwaveCy === undefined")
+    page.click("#topo-tab-zwave")
+    page.wait_for_function(f"{ZW} && {ZW}.nodes().length > 0")
+    assert page.get_attribute("#topo-tab-zwave", "aria-selected") == "true"
+    assert page.is_hidden("#topo-network") and page.is_visible("#topo-zwave")
+
+    mesh = page.evaluate("fetch('/topology/zwave/data').then(r => r.json())")
+    assert page.evaluate(f"{ZW}.nodes().length") == len(mesh["nodes"]) == 12
+    assert page.evaluate(f"{ZW}.edges().length") == len(mesh["hops"]) == 10
+    weak = sum(1 for h in mesh["hops"] if h["weak"])
+    assert weak == 3
+    assert page.evaluate(f"{ZW}.edges('.weak.dashed').length") == weak
+    assert (
+        page.evaluate(f"{ZW}.edges('.weak').filter(e => e.style('line-style') === 'dashed').length")
+        == weak
+    )
+    assert page.evaluate(f"{ZW}.nodes('.ghost').length") == len(mesh["ghosts"]) == 1
+    ghost = page.evaluate(f"{ZW}.nodes('.ghost')[0].data('label')")
+    assert "no Hubitat device" in ghost and "Node 9" in ghost
+    assert page.evaluate(f"{ZW}.getElementById('hub').hasClass('hub')") is True
+
+    # Repeaters say "relays N", ids are decimal, and the busiest hop is the widest.
+    repeater = _zw_key(zworld, 24)
+    label = page.evaluate(f"{ZW}.getElementById('{repeater}').data('label')")
+    assert label == "Light 1 (24)\nrelays 7"
+    assert (
+        page.evaluate(f"{ZW}.getElementById('{_zw_key(zworld, 2)}').data('label')") == "Light 2 (2)"
+    )
+    widths = page.evaluate(f"{ZW}.edges().map(e => [e.id(), e.data('count'), e.data('width')])")
+    top = max(widths, key=lambda w: w[1])
+    assert top[0] == f"hub>{repeater}" and top[1] == 8
+    assert all(top[2] > w[2] for w in widths if w[1] < top[1])
+    # Layered from the hub: every device sits below it.
+    hub_y = page.evaluate(f"{ZW}.getElementById('hub').position('y')")
+    below = page.evaluate(f"{ZW}.nodes('.ok').map(n => n.position('y'))")
+    assert below and all(y > hub_y for y in below)
+    assert "weak" in page.inner_text("#zw-status") and "1 ghost" in page.inner_text("#zw-status")
+    assert errors == [] and page.csp_violations == []
+
+
+def test_zwave_graph_stays_out_of_the_network_graph(page: Any, zworld: World) -> None:
+    _open(page, zworld.base)
+    with zworld.svc.lock:
+        zw_only = {
+            int(r[0])
+            for r in zworld.svc.conn.execute(
+                "SELECT DISTINCT device_id FROM interface WHERE kind = 'zwave' AND device_id NOT IN"
+                " (SELECT device_id FROM interface WHERE kind != 'zwave')"
+            )
+        }
+        total = int(zworld.svc.conn.execute("SELECT count(*) FROM device").fetchone()[0])
+    assert len(zw_only) == 10
+    assert page.evaluate("window.atlasCy.nodes().length") == total - len(zw_only)
+    ids = page.evaluate("window.atlasCy.nodes().map(n => n.data('deviceId'))")
+    assert not zw_only & set(ids)
+    # Not drawn as network switches either, and a search for one finds nothing.
+    assert page.evaluate("window.atlasCy.nodes('[type = \"switch\"]').length") == 0
+    page.fill("#topo-search", "Light 1")
+    page.wait_for_function("document.getElementById('topo-search-list')")
+    page.wait_for_timeout(600)
+    assert page.locator("#topo-search-list [role=option]").count() == 0
+
+
+def test_zwave_select_highlights_dependents(page: Any, zworld: World) -> None:
+    errors = _open_zwave(page, zworld.base)
+    repeater = _zw_key(zworld, 24)
+    _zw_click(page, repeater)
+    page.wait_for_function(f"{ZW}.getElementById('{repeater}').selected()")
+    dependents = page.evaluate(
+        f"{ZW}.nodes('.dep').map(n => n.data('nodeId')).sort((a, b) => a - b)"
+    )
+    assert dependents == [4, 5, 6, 7, 8, 20, 22]
+    assert page.evaluate(f"{ZW}.nodes('.route').map(n => n.id())") == ["hub"]
+    # Light 2 and Light 3 route straight to the hub: not involved, so dimmed.
+    for node_id in (2, 3):
+        assert page.evaluate(f"{ZW}.getElementById('{_zw_key(zworld, node_id)}').hasClass('dim')")
+    assert page.evaluate(f"{ZW}.getElementById('{repeater}').hasClass('dim')") is False
+    assert page.is_visible("#zw-panel")
+    assert page.inner_text("#zw-panel-name") == "Light 1"
+    assert page.inner_text("#zw-panel-node") == "24 (0x18)"
+    assert page.inner_text("#zw-panel-relays") == "relays 7"
+    assert page.inner_text("#zw-panel-carries") == "7 nodes"
+    href = page.get_attribute("#zw-panel-link", "href")
+    assert re.fullmatch(r"/devices/\d+", href or "")
+
+    # A node further down: its route back to the hub, and what hangs off it.
+    leaf = _zw_key(zworld, 22)
+    page.evaluate(f"{ZW}.nodes(':selected').unselect()")
+    _zw_click(page, leaf)
+    page.wait_for_function(f"{ZW}.getElementById('{leaf}').selected()")
+    assert sorted(page.evaluate(f"{ZW}.nodes('.route').map(n => n.id())")) == sorted(
+        ["hub", repeater]
+    )
+    assert page.evaluate(f"{ZW}.nodes('.dep').map(n => n.data('nodeId'))") == [20]
+    assert page.evaluate(f"{ZW}.getElementById('{_zw_key(zworld, 2)}').hasClass('dim')")
+
+    # Clicking empty space clears it.
+    box = page.locator("#cy-zwave").bounding_box()
+    page.mouse.click(box["x"] + 4, box["y"] + 4)
+    page.wait_for_function(f"{ZW}.nodes(':selected').length === 0")
+    assert page.evaluate(f"{ZW}.elements('.dim, .hl, .route, .dep').length") == 0
+    assert page.is_hidden("#zw-panel")
+    assert errors == []
+
+
+def test_zwave_tooltip_has_the_hex_id(page: Any, zworld: World) -> None:
+    _open_zwave(page, zworld.base)
+    repeater = _zw_key(zworld, 24)
+    pos = page.evaluate(f"{ZW}.getElementById('{repeater}').renderedPosition()")
+    box = page.locator("#cy-zwave").bounding_box()
+    page.mouse.move(box["x"] + pos["x"], box["y"] + pos["y"])
+    page.wait_for_function("!document.getElementById('zw-tip').hidden")
+    tip = page.inner_text("#zw-tip")
+    assert "Node 24" in tip and "0x18" in tip
+    page.mouse.move(box["x"] + 3, box["y"] + 3)
+    page.wait_for_function("document.getElementById('zw-tip').hidden")
+
+
+def test_zwave_tab_never_saves_layout(page: Any, zworld: World) -> None:
+    posted: list[str] = []
+    page.set_viewport_size({"width": 1280, "height": 1400})
+    page.on(
+        "request",
+        lambda r: posted.append(r.url) if "/topology/layout" in r.url else None,
+    )
+    errors = _open_zwave(page, zworld.base)
+    key = _zw_key(zworld, 24)
+    before = page.evaluate(f"{ZW}.getElementById('{key}').position()")
+    pos = page.evaluate(f"{ZW}.getElementById('{key}').renderedPosition()")
+    box = page.locator("#cy-zwave").bounding_box()
+    x, y = box["x"] + pos["x"], box["y"] + pos["y"]
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 60, y + 30, steps=6)
+    page.mouse.up()
+    page.wait_for_function(
+        f"Math.abs({ZW}.getElementById('{key}').position('x') - {before['x']}) > 5"
+    )
+    page.wait_for_timeout(1600)  # past the network graph's one-second save delay
+    assert posted == []
+    # The same drag on the network graph does save, so the check above can fail.
+    page.click("#topo-tab-network")
+    page.wait_for_function("window.atlasCy.width() > 0")
+    node = page.evaluate(
+        "window.atlasCy.nodes().sort((a, b) => a.renderedPosition('y') - b.renderedPosition('y'))"
+        "[0].renderedPosition()"
+    )
+    box = page.locator("#cy").bounding_box()
+    x, y = box["x"] + node["x"], box["y"] + node["y"]
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 40, y + 20, steps=6)
+    page.mouse.up()
+    page.wait_for_function("document.getElementById('topo-status').textContent.includes('saved')")
+    assert len(posted) == 1
+    assert errors == []
+
+
+def test_zwave_tab_switching_keeps_both_graphs_sized(page: Any, zworld: World) -> None:
+    errors = _open_zwave(page, zworld.base)
+    assert page.evaluate(f"{ZW}.width()") > 0 and page.evaluate(f"{ZW}.zoom()") > 0
+    page.click("#topo-tab-network")
+    assert page.is_visible("#topo-network") and page.is_hidden("#topo-zwave")
+    assert page.evaluate("window.atlasCy.width()") > 0
+    # Arrow keys move between the tabs.
+    page.focus("#topo-tab-network")
+    page.keyboard.press("ArrowRight")
+    assert page.get_attribute("#topo-tab-zwave", "aria-selected") == "true"
+    page.keyboard.press("ArrowLeft")
+    assert page.get_attribute("#topo-tab-network", "aria-selected") == "true"
+    assert errors == []
+
+
+def test_zwave_tab_follows_a_live_change(page: Any, zworld: World) -> None:
+    _open_zwave(page, zworld.base)
+    with zworld.svc.lock:
+        zworld.svc.conn.execute("UPDATE device SET name = 'Hall light' WHERE name = 'Light 2'")
+        zworld.svc.conn.commit()
+    zworld.svc.events.publish(Event(EVENT_ONLINE, {"device_id": 1}))
+    page.wait_for_function(f"{ZW}.nodes().some(n => n.data('name') === 'Hall light')")
+    assert page.evaluate(f"{ZW}.nodes().length") == 12
