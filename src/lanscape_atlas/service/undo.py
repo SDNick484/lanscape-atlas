@@ -68,6 +68,8 @@ _ENTITY_COLUMNS: dict[str, frozenset[str]] = {
     "ble_scanner": frozenset({"device_id"}),
     # save_shapes writes rows whole and edits geometry/label.
     "plan_shape": frozenset(_PLAN_SHAPE_COLUMNS) - {"id"},
+    # Only map_hubitat_room writes this; name/last_seen are collector data, not logged.
+    "hubitat_room": frozenset({"place_id"}),
 }
 
 
@@ -218,10 +220,18 @@ class UndoMixin(ServiceCore):
 
         An interface is unique by (kind, address): if the collectors have seen the
         address again, it now belongs to a new device. A restored device's room
-        must still exist. Neither is in the change log (discovery is not logged,
-        and a room's deletion is only found by name), so ``conflicting`` is empty.
+        must still exist, as must the place a restored Hubitat room mapping names.
+        None of these is in the change log (discovery is not logged, and a room's
+        deletion is only found by name), so ``conflicting`` is empty.
         """
         for ch in rows:
+            if ch.entity == "hubitat_room" and ch.field == "place_id" and ch.old is not None:
+                if not self.conn.execute("SELECT 1 FROM place WHERE id = ?", (ch.old,)).fetchone():
+                    raise UndoConflict(
+                        [],
+                        f"cannot undo: the place Hubitat room {ch.entity_id} was mapped to"
+                        " no longer exists",
+                    )
             if ch.field != "*" or ch.old is None or ch.new is not None:
                 continue
             if ch.entity == "interface":
@@ -363,12 +373,13 @@ class UndoMixin(ServiceCore):
                 "  AND (old_value = 'null' OR new_value = 'null')))",
                 (batch_id, ch.entity, ch.entity_id, ch.field, whole),
             )
-            # References to an entity this batch created (undo would delete it).
+            # References to an entity this batch created (undo would delete it): a device
+            # in the place, or a Hubitat room mapped to it.
             if ch.creates and ch.entity == "place":
                 ref = _dump(ch.entity_id)
                 collect(
                     "SELECT DISTINCT batch_id FROM change WHERE batch_id > ?"
-                    " AND entity = 'device' AND field = 'place_id'"
+                    " AND entity IN ('device', 'hubitat_room') AND field = 'place_id'"
                     " AND (old_value = ? OR new_value = ?)",
                     (batch_id, ref, ref),
                 )

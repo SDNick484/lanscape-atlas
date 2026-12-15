@@ -51,6 +51,8 @@ PRUNE_HISTORY_BATCHES_PER_RUN = 5000
 # Devices expire_uncurated_devices may forget: never curated (nothing a person or Claude
 # wrote, no placement) and not seen since the cutoff (bound twice, as ?). A saved topology
 # position is deliberately not checked: the first drag in the topology view pins every node.
+# A device with a Z-Wave interface never expires (Phase 5 spec section 5.5): a dead switch is
+# the track-down and replace case, and its history would go with it by cascade.
 _UNCURATED_SQL = (
     "SELECT d.id FROM device d WHERE d.trust = 'new' AND d.online = 0"
     " AND d.scan_policy = 'normal' AND d.last_seen < ?"
@@ -59,6 +61,7 @@ _UNCURATED_SQL = (
     " AND NOT EXISTS (SELECT 1 FROM field_source f WHERE f.entity = 'device'"
     "  AND f.entity_id = d.id AND f.actor NOT LIKE 'collector:%')"
     " AND NOT EXISTS (SELECT 1 FROM interface i WHERE i.device_id = d.id AND i.last_seen >= ?)"
+    " AND NOT EXISTS (SELECT 1 FROM interface z WHERE z.device_id = d.id AND z.kind = 'zwave')"
     " ORDER BY d.id"
 )
 
@@ -788,6 +791,12 @@ class ServiceCore:
         ``place_id`` whatever its provenance) is copied when the target's value is
         NULL, skipped when equal, and refuses the claim when it differs. Links,
         Bluetooth identities and a linked Bluetooth scanner still refuse.
+
+        The one exception (Phase 5 spec section 5.5): a source ``place_id`` a collector
+        set yields to a target that has another room. It is copied when the target has
+        none, never conflicts, and a point in that room goes with it, since a point
+        belongs to its room. So a Z-Wave replacement the collector placed in another
+        Hubitat room can still be claimed onto the device it replaces.
         """
         if self.conn.execute(
             "SELECT 1 FROM link WHERE a_device_id = ? OR b_device_id = ?", (source, source)
@@ -803,14 +812,20 @@ class ServiceCore:
             )
         src = self._device_row(source)
         tgt = self._device_row(target)
-        owned = {
-            str(r[0])
+        actors = {
+            str(r[0]): str(r[1])
             for r in self.conn.execute(
-                "SELECT field FROM field_source WHERE entity = 'device' AND entity_id = ?"
-                " AND actor NOT LIKE 'collector:%'",
+                "SELECT field, actor FROM field_source WHERE entity = 'device' AND entity_id = ?",
                 (source,),
             )
         }
+        owned = {field for field, actor in actors.items() if not actor.startswith("collector:")}
+        # A room only a collector chose yields to the target's own room, with its point.
+        room_yields = (
+            actors.get("place_id", "").startswith("collector:")
+            and tgt["place_id"] is not None
+            and tgt["place_id"] != src["place_id"]
+        )
         copy: list[str] = []
         conflicts: list[str] = []
         for field in _MERGE_FIELDS:
@@ -818,6 +833,8 @@ class ServiceCore:
                 continue
             if field in _POINT_FIELDS and tgt["roaming"]:
                 continue  # a roaming device has no point; the source's point is dropped
+            if room_yields and field in ("place_id", *_POINT_FIELDS):
+                continue
             if tgt[field] is None:
                 copy.append(field)
             elif tgt[field] != src[field]:

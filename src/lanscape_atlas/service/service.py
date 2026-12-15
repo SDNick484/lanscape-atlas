@@ -9,11 +9,12 @@ text so ``None`` and numbers round-trip.
 Transactions: the public user-facing writes (``update_device``, ``set_trust``, ``set_place``,
 ``add_link``, ``remove_link``, ``create_placeholder_device``, ``claim_interface``,
 ``forget_device``, ``claim_ble``, ``unclaim_ble``, ``hide_ble``, ``unhide_ble``, ``link_scanner``,
-``place_devices``, ``save_shapes``, ``undo``) each own one ``BEGIN IMMEDIATE``
-transaction, hold ``self.lock`` for its duration, and publish ``change.applied``
-after commit. The Bluetooth collector writes (``record_ble_minutes``,
+``place_devices``, ``save_shapes``, ``map_hubitat_room``, ``undo``) each own one
+``BEGIN IMMEDIATE`` transaction, hold ``self.lock`` for its duration, and publish
+``change.applied`` after commit. The Bluetooth collector writes (``record_ble_minutes``,
 ``upsert_scanners``), the topology layout save (``save_topology_layout``) and the prunes
-(``prune_observations``, ``prune_ble``, ``prune_closed_leases``, ``prune_services``) also own
+(``prune_observations``, ``prune_ble``, ``prune_closed_leases``, ``prune_services``,
+``prune_zwave``) also own
 one transaction each but are not change-logged and publish nothing. The nightly expiry of
 never-curated devices (``expire_uncurated_devices``) is logged: one ``system`` batch per run.
 ``begin_batch`` and ``record_collector_field`` do NOT open or commit a transaction: the caller
@@ -61,11 +62,18 @@ one undo restores both. A digest names one identity, so undo treats a later clai
 unclaim, hide or unhide of the same identity as a conflict: a hidden identity is
 never claimed and never hidden twice.
 
-Layout: ``Service`` is assembled from one base and three mixins, each in its own module.
+Z-Wave: ``map_hubitat_room`` logs a plain owned field change on ``hubitat_room.place_id``.
+The hubitat collector writes ``name``, ``type`` and ``place_id`` through
+``record_collector_field`` in one ``collector:hubitat`` batch per poll, and places a device
+only while ``collector_owns_placement`` says no person has touched its placement. A claim
+treats a source ``place_id`` a collector set as yielding to the target's own room.
+
+Layout: ``Service`` is assembled from one base and four mixins, each in its own module.
 ``core`` holds the transaction, provenance and row-snapshot helpers with the device, place,
 link and claim writes and the retention prunes; ``floorplan`` the rooms, plan and shapes and
-device placement; ``bluetooth`` the BLE identity, scanner and sighting writes; ``undo`` the
-undo engine. Every public name is importable from ``lanscape_atlas.service``.
+device placement; ``bluetooth`` the BLE identity, scanner and sighting writes; ``zwave`` the
+Hubitat room mapping, placement ownership and Z-Wave history prune; ``undo`` the undo
+engine. Every public name is importable from ``lanscape_atlas.service``.
 """
 
 from __future__ import annotations
@@ -73,7 +81,8 @@ from __future__ import annotations
 from lanscape_atlas.service.bluetooth import BluetoothMixin
 from lanscape_atlas.service.floorplan import FloorPlanMixin
 from lanscape_atlas.service.undo import UndoMixin
+from lanscape_atlas.service.zwave import ZwaveMixin
 
 
-class Service(FloorPlanMixin, BluetoothMixin, UndoMixin):
+class Service(FloorPlanMixin, BluetoothMixin, ZwaveMixin, UndoMixin):
     """The only writer of user and Claude data; see the module docstring for the rules."""

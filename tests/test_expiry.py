@@ -310,3 +310,62 @@ def test_prune_services_keeps_a_service_a_claim_moved_so_undo_still_works(
 def test_prune_services_rejects_bad_days(svc):
     with pytest.raises(ValueError, match="older_than_days"):
         svc.prune_services(-1)
+
+
+# ----------------------------------------------------------- Z-Wave (Phase 5 Task 6)
+
+
+def add_zwave(make_device, db, seen: str, hubitat_id: int) -> tuple[int, int]:
+    """A never-curated, long-unseen device whose one interface is a Z-Wave node."""
+    device_id = make_device(first_seen=seen, last_seen=seen)
+    with db:
+        cur = db.execute(
+            "insert into interface(device_id, kind, address, is_random, first_seen, last_seen)"
+            " values (?, 'zwave', ?, 0, ?, ?)",
+            (device_id, f"hubitat:{hubitat_id}", seen, seen),
+        )
+    assert cur.lastrowid is not None
+    return device_id, cur.lastrowid
+
+
+def add_sample(db, iface: int, at: str) -> None:
+    with db:
+        db.execute(
+            "insert into zwave_sample(interface_id, at, node_id, in_mesh) values (?, ?, 5, 1)",
+            (iface, at),
+        )
+
+
+def test_zwave_devices_never_expire(svc, db, make_device, old):
+    """A dead switch is the track-down and replace case: it stays until the owner forgets it."""
+    dead, _ = add_zwave(make_device, db, old, 101)
+    gone = add_stale(make_device, db, old, "02:00:5e:00:53:01")
+    # A device with a MAC and a Z-Wave interface is exempt too.
+    both, _ = add_zwave(make_device, db, old, 102)
+    with db:
+        db.execute(
+            "insert into interface(device_id, kind, address, is_random, first_seen, last_seen)"
+            " values (?, 'wifi', '02:00:5e:00:53:02', 1, ?, ?)",
+            (both, old, old),
+        )
+    assert svc.expire_uncurated_devices(DAYS) == 1
+    assert gone not in device_ids(db)
+    assert {dead, both} <= set(device_ids(db))
+
+
+def test_prune_zwave_respects_cutoff(svc, db, make_device, events, clock, old, recent):
+    _, iface = add_zwave(make_device, db, recent, 101)
+    cutoff = iso(clock() - timedelta(days=DAYS))
+    for at in (old, cutoff, recent):
+        add_sample(db, iface, at)
+    before = dump_state(db)
+    assert svc.prune_zwave(0) == 0  # 0 is never
+    assert dump_state(db) == before
+    assert svc.prune_zwave(DAYS) == 1
+    kept = [r[0] for r in db.execute("select at from zwave_sample order by at")]
+    assert kept == [cutoff, recent]
+    # Collector data: not logged, nothing published.
+    assert db.execute("select count(*) from batch").fetchone()[0] == 0
+    assert events.recorded == []
+    with pytest.raises(ValueError, match="older_than_days"):
+        svc.prune_zwave(-1)
