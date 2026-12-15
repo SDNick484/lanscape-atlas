@@ -26,6 +26,7 @@ from lanscape_atlas.mcp_server import TOOL_NAMES, build_mcp
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.service import queries
 from lanscape_atlas.web.app import create_app
+from lanscape_atlas.zwave.parse import HubitatPoll, parse_details, parse_rooms
 
 FIXTURE = Path(__file__).parent / "fixtures" / "fake_house.json"
 SECRET = "s3cret-test"
@@ -62,6 +63,7 @@ EXPECTED = {
     "save_room",
     "rename_room",
     "get_collector_status",
+    "get_zwave_mesh",
 }
 
 
@@ -149,7 +151,7 @@ async def test_tool_names_exact(app: FastAPI) -> None:
     async with _session(app) as client:
         tools = (await client.list_tools()).tools
         assert {t.name for t in tools} == EXPECTED
-        assert len(tools) == len(EXPECTED) == 30
+        assert len(tools) == len(EXPECTED) == 31
         assert set(TOOL_NAMES) == EXPECTED
         for t in tools:
             assert t.description and len(t.description) > 20, t.name
@@ -975,6 +977,7 @@ NEW_TOOLS = (
     "save_room",
     "rename_room",
     "get_collector_status",
+    "get_zwave_mesh",
 )
 READ_ONLY = {
     "get_ble_identities",
@@ -982,6 +985,7 @@ READ_ONLY = {
     "list_ble_scanners",
     "get_topology",
     "get_collector_status",
+    "get_zwave_mesh",
 }
 
 
@@ -1190,6 +1194,41 @@ async def test_get_collector_status(app: FastAPI) -> None:
             "next_run_at": None,
         }
     ]
+
+
+def _seed_zwave(app: FastAPI) -> None:
+    fix = Path(__file__).parent / "fixtures"
+    details = json.loads((fix / "hubitat_zwave_details.json").read_text())
+    rooms, room_of, driver_of = parse_rooms(json.loads((fix / "hubitat_rooms.json").read_text()))
+    app.state.ingestor.ingest_zwave(
+        HubitatPoll(app.state.clock(), tuple(parse_details(details)), rooms, room_of, driver_of)
+    )
+
+
+async def test_get_zwave_mesh(app: FastAPI) -> None:
+    async with _session(app) as c:
+        empty = _data(await _call(c, "get_zwave_mesh"))
+        assert [n["key"] for n in empty["nodes"]] == ["hub"]
+        assert empty["hops"] == [] and empty["ghosts"] == [] and empty["left"] == []
+        _seed_zwave(app)
+        mesh = _data(await _call(c, "get_zwave_mesh"))
+    assert set(mesh) == {"nodes", "hops", "hub_device_id", "left", "ghosts"}
+    assert len(mesh["nodes"]) == 12 and mesh["hub_device_id"] is None
+    repeater = next(n for n in mesh["nodes"] if n["name"] == "Light 1")
+    assert (repeater["node_id"], repeater["relays"], repeater["state"]) == (24, 7, "ok")
+    assert any(h["count"] == 8 and h["a"] == "hub" for h in mesh["hops"])
+    [ghost] = mesh["ghosts"]
+    assert set(ghost) == {"node_id", "first_seen"}
+    # It matches what the HTTP API serves.
+    with TestClient(app, base_url="http://localhost") as http:
+        assert http.get("/api/v1/zwave/mesh").json() == mesh
+
+
+def test_instructions_mention_zwave() -> None:
+    from lanscape_atlas.mcp_server import INSTRUCTIONS
+
+    assert "get_zwave_mesh" in INSTRUCTIONS
+    assert "read from Hubitat" in INSTRUCTIONS and "cannot change the mesh" in INSTRUCTIONS
 
 
 async def test_list_tools_say_total_and_cursor(app: FastAPI) -> None:
