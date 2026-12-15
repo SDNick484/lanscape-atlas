@@ -6,13 +6,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.helpers.fake_hubitat import (
+
+from helpers.fake_hubitat import (
     DETAILS_PATH,
     ROOMS_PATH,
     FakeHubitat,
     serve,
 )
-
 from lanscape_atlas.collectors import build_collectors
 from lanscape_atlas.collectors.base import Collector, CollectorError
 from lanscape_atlas.collectors.hubitat import HubitatCollector
