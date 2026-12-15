@@ -1,0 +1,112 @@
+{
+  "roomNodes": [
+    {
+      "key": "ROOM-1",
+      "data": {
+        "id": 1,
+        "name": "Room A"
+      },
+      "children": [
+        {
+          "key": "DEV-101",
+          "data": {
+            "id": 101,
+            "name": "Light 1",
+            "type": "Zooz Zen76 S2 Switch"
+          }
+        },
+        {
+          "key": "DEV-102",
+          "data": {
+            "id": 102,
+            "name": "Light 2",
+            "type": "Zooz Zen77 S2 Dimmer"
+          }
+        },
+        {
+          "key": "DEV-103",
+          "data": {
+            "id": 103,
+            "name": "Light 3",
+            "type": "Zooz Zen76 S2 Switch"
+          }
+        }
+      ]
+    },
+    {
+      "key": "ROOM-2",
+      "data": {
+        "id": 2,
+        "name": "Room B"
+      },
+      "children": [
+        {
+          "key": "DEV-104",
+          "data": {
+            "id": 104,
+            "name": "Light 4",
+            "type": "Zooz Zen76 S2 Switch"
+          }
+        },
+        {
+          "key": "DEV-105",
+          "data": {
+            "id": 105,
+            "name": "Light 5",
+            "type": "Zooz Zen77 S2 Dimmer"
+          }
+        }
+      ]
+    },
+    {
+      "key": "ROOM-3",
+      "data": {
+        "id": 3,
+        "name": "Room C"
+      },
+      "children": [
+        {
+          "key": "DEV-106",
+          "data": {
+            "id": 106,
+            "name": "Light 6",
+            "type": "Zooz Zen76 S2 Switch"
+          }
+        },
+        {
+          "key": "DEV-107",
+          "data": {
+            "id": 107,
+            "name": "Light 7",
+            "type": "Zooz Zen77 S2 Dimmer"
+          }
+        },
+        {
+          "key": "DEV-108",
+          "data": {
+            "id": 108,
+            "name": "Light 8",
+            "type": "Zooz Zen76 S2 Switch"
+          }
+        }
+      ]
+    },
+    {
+      "key": "ROOM-4",
+      "data": {
+        "id": 4,
+        "name": "Room D"
+      },
+      "children": [
+        {
+          "key": "DEV-109",
+          "data": {
+            "id": 109,
+            "name": "Light 9",
+            "type": "Zooz Zen76 S2 Switch"
+          }
+        }
+      ]
+    }
+  ]
+}
