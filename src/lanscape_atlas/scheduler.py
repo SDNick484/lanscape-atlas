@@ -32,7 +32,7 @@ from tzlocal import get_localzone
 
 from lanscape_atlas.backoff import capped_backoff
 from lanscape_atlas.clock import Clock, iso
-from lanscape_atlas.collectors.base import Collector
+from lanscape_atlas.collectors.base import Collector, CollectorError
 from lanscape_atlas.config import Settings, default_collectors
 from lanscape_atlas.ingest import Ingestor, IngestResult
 from lanscape_atlas.service import Service
@@ -247,6 +247,9 @@ class CollectorRunner:
             observations = await asyncio.wait_for(
                 c.collect(), timeout=c.timeout_s + TIMEOUT_GRACE_S
             )
+            if not isinstance(observations, list):
+                # A Hubitat poll needs ingest_zwave, which the scheduler wires up later.
+                raise CollectorError(f"{c.name}: a parsed poll has no ingest path yet")
             result = await run_blocking(self.ingestor.ingest, observations)
         except asyncio.CancelledError:
             raise
