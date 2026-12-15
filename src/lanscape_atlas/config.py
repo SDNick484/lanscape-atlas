@@ -42,12 +42,14 @@ _TOP_KEYS = frozenset(
         "bluetooth",
         "collectors",
         "notify",
+        "hubitat",
     }
 )
 _TABLE_KEYS: dict[str, frozenset[str]] = {
     "router": frozenset({"host", "username", "password", "use_ssl"}),
     "home_assistant": frozenset({"url", "token", "verify_tls"}),
     "bluetooth": frozenset({"retention_days", "flush_s", "snapshot_s", "candidate_min_rssi"}),
+    "hubitat": frozenset({"url", "retention_days"}),
     "notify": frozenset(
         {"url", "kind", "secret", "events", "random_macs", "hold_min", "quiet_hours", "timeout_s"}
     ),
@@ -77,6 +79,18 @@ class BluetoothSettings:
     snapshot_s: int = 30  # re-subscribe interval: HA replays its advert history each time
     # Candidates whose best RSSI is below this (dBm) are listed only on request.
     candidate_min_rssi: int = -80
+
+
+@dataclass(frozen=True)
+class HubitatSettings:
+    """The ``[hubitat]`` table; ``None`` on Settings when no ``url`` is set.
+
+    No secret: the hub's local Z-Wave endpoints need no login.
+    """
+
+    url: str
+    # Days of zwave_sample history kept, pruned nightly.
+    retention_days: int = 30
 
 
 NOTIFY_KINDS = ("webhook", "ntfy")
@@ -116,6 +130,7 @@ class CollectorSettings:
 def default_collectors() -> dict[str, CollectorSettings]:
     return {
         "asusrouter": CollectorSettings(False, 120, None, 30),
+        "hubitat": CollectorSettings(False, 120, None, 15),
         "arp": CollectorSettings(True, 300, None, 60),
         "mdns": CollectorSettings(True, 60, None, 10),
         "ssdp": CollectorSettings(True, 600, None, 10),
@@ -151,6 +166,7 @@ class Settings:
     presence_grace_min: int | None = None
     mobile_presence_grace_min: int | None = None
     notify: NotifySettings | None = None
+    hubitat: HubitatSettings | None = None
 
 
 def _get(
@@ -244,6 +260,41 @@ def check_notify_url(url: str, kind: str) -> None:
                 "config key 'notify.url' must be an ntfy topic URL such as "
                 "'https://ntfy.example.com/atlas' (topic: letters, digits, - and _; no query)"
             )
+
+
+def check_hubitat_url(url: str) -> None:
+    """Refuse a ``[hubitat] url`` that is not ``http(s)://host[:port]`` with nothing after it.
+
+    The collector appends its own two paths, and the URL is shown in the UI, so it carries
+    no credentials, path, query, or fragment. ``url`` has its trailing slash stripped already.
+    """
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # raises ValueError on a bad port
+    except ValueError as e:
+        raise ValueError(f"config key 'hubitat.url' is not a valid URL: {e}") from None
+    if parts.scheme not in ("http", "https"):
+        raise ValueError("config key 'hubitat.url' must start with http:// or https://")
+    if not parts.hostname:
+        raise ValueError("config key 'hubitat.url' has no host")
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("config key 'hubitat.url' must not contain a user or password")
+    if parts.path or parts.query or parts.fragment or "?" in url or "#" in url:
+        raise ValueError(
+            "config key 'hubitat.url' must be only the hub's address, "
+            "such as 'http://192.0.2.20' (no path, query, or fragment)"
+        )
+
+
+def _hubitat_settings(raw: Mapping[str, Any]) -> HubitatSettings | None:
+    ht = _table(raw, "hubitat")
+    w = "hubitat."
+    url = _get(ht, "url", str, "", w).strip().rstrip("/")
+    retention = _int_in(ht, "retention_days", 30, 1, where=w)
+    if not url:
+        return None
+    check_hubitat_url(url)
+    return HubitatSettings(url=url, retention_days=retention)
 
 
 def parse_quiet_hours(value: str) -> tuple[time, time] | None:
@@ -397,6 +448,14 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] = os.environ)
     elif "asusrouter" not in _table(raw, "collectors"):
         collectors["asusrouter"] = replace(collectors["asusrouter"], enabled=True)
 
+    # Likewise hubitat: [hubitat] switches the collector on unless [collectors.hubitat]
+    # says otherwise, and without it there is no hub to poll.
+    hubitat = _hubitat_settings(raw)
+    if hubitat is None:
+        collectors["hubitat"] = replace(collectors["hubitat"], enabled=False)
+    elif "enabled" not in _table(_table(raw, "collectors"), "hubitat"):
+        collectors["hubitat"] = replace(collectors["hubitat"], enabled=True)
+
     hosts = _get(raw, "allowed_hosts", list, [])
     if not all(isinstance(h, str) and h for h in hosts):
         raise ValueError("config key 'allowed_hosts' must be a list of non-empty strings")
@@ -421,4 +480,5 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] = os.environ)
         presence_grace_min=_opt_int_in(raw, "presence_grace_min", 1),
         mobile_presence_grace_min=_opt_int_in(raw, "mobile_presence_grace_min", 1),
         notify=_notify_settings(raw, env),
+        hubitat=hubitat,
     )
