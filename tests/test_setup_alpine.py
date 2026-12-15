@@ -40,6 +40,8 @@ PASSWORD = 'p"a\\ss $word #1 é'
 TOKEN = "t" * 40
 HA_TOKEN = 'eyJ-ha"long\\lived$token #2'  # quote, backslash, dollar, hash
 HA_ENV = {"HA_URL": "http://192.0.2.10:8123", "HA_TOKEN": HA_TOKEN}
+NOTIFY_URL = "http://192.0.2.10:8123/api/webhook/atlas-new-device-0123456789abcdef"
+NOTIFY_SECRET = 'n0tify"secret\\$#'  # quote, backslash, dollar, hash
 
 BASE_ENV = {
     "REPO_URL": "git@github.com:example/lanscape-atlas.git",
@@ -233,6 +235,85 @@ def test_setup_env_example_documents_ble_candidate_min_rssi() -> None:
     assert "-80" in block and "-127" in block and "0" in block
 
 
+@pytest.mark.parametrize("shell", SHELLS)
+def test_render_with_notify_webhook(shell: list[str], tmp_path: Path) -> None:
+    env = {
+        **BASE_ENV,
+        "NOTIFY_URL": NOTIFY_URL,
+        "NOTIFY_KIND": "webhook",
+        "NOTIFY_SECRET": NOTIFY_SECRET,
+        "NOTIFY_EVENTS": "new_device",
+        "NOTIFY_RANDOM_MACS": "false",
+        "NOTIFY_QUIET_HOURS": "22:00-07:00",
+    }
+    proc, out = render(shell, tmp_path, env)
+    assert proc.returncode == 0, proc.stderr
+    cfg = tomllib.loads(out.read_text(encoding="utf-8"))
+    assert cfg["notify"] == {
+        "url": NOTIFY_URL,
+        "kind": "webhook",
+        "secret": NOTIFY_SECRET,
+        "events": ["new_device"],
+        "random_macs": False,
+        "quiet_hours": "22:00-07:00",
+    }
+    assert cfg["bluetooth"]["retention_days"] == 14  # the rest of the example is intact
+    notify = load_settings(out, env={}).notify  # the service has no LANSCAPE_NOTIFY_SECRET
+    assert notify is not None
+    assert notify.url == NOTIFY_URL and notify.kind == "webhook"
+    assert notify.secret == NOTIFY_SECRET
+    assert notify.events == ("new_device",)
+    assert notify.hold_min == 5  # keys setup.env does not set keep the app's defaults
+
+
+def test_render_notify_url_only_takes_the_app_defaults(tmp_path: Path) -> None:
+    proc, out = render(["sh"], tmp_path, {**BASE_ENV, "NOTIFY_URL": NOTIFY_URL})
+    assert proc.returncode == 0, proc.stderr
+    assert tomllib.loads(out.read_text())["notify"] == {"url": NOTIFY_URL, "kind": "webhook"}
+    notify = load_settings(out, env={}).notify
+    assert notify is not None
+    assert notify.events == ("new_device", "online", "offline")
+    assert notify.random_macs is False and notify.quiet_hours is None and notify.secret is None
+
+
+def test_render_notify_ntfy_and_event_list(tmp_path: Path) -> None:
+    env = {
+        **BASE_ENV,
+        "NOTIFY_URL": "https://ntfy.example.com/atlas",
+        "NOTIFY_KIND": "ntfy",
+        "NOTIFY_EVENTS": " new_device , offline,new_device",
+        "NOTIFY_RANDOM_MACS": "true",
+    }
+    proc, out = render(["sh"], tmp_path, env)
+    assert proc.returncode == 0, proc.stderr
+    nt = tomllib.loads(out.read_text())["notify"]
+    assert nt["kind"] == "ntfy"
+    assert nt["events"] == ["new_device", "offline"]
+    assert nt["random_macs"] is True
+    notify = load_settings(out, env={}).notify
+    assert notify is not None and notify.events == ("new_device", "offline")
+
+
+def test_render_without_notify_leaves_it_off(tmp_path: Path) -> None:
+    proc, out = render(["sh"], tmp_path, BASE_ENV)
+    assert proc.returncode == 0, proc.stderr
+    assert "notify" not in tomllib.loads(out.read_text())
+    assert load_settings(out, env={}).notify is None
+
+
+def test_setup_env_example_documents_notify() -> None:
+    text = (ROOT / "deploy" / "setup.env.example").read_text()
+    for key in (
+        "NOTIFY_URL",
+        "NOTIFY_KIND",
+        "NOTIFY_SECRET",
+        "NOTIFY_EVENTS",
+        "NOTIFY_RANDOM_MACS",
+        "NOTIFY_QUIET_HOURS",
+    ):
+        assert re.search(rf"^#?\s*{key}=", text, re.M), key
+
+
 def test_setup_env_example_documents_home_assistant() -> None:
     text = (ROOT / "deploy" / "setup.env.example").read_text()
     for key in ("HA_URL", "HA_TOKEN", "HA_VERIFY_TLS"):
@@ -263,6 +344,22 @@ def test_setup_env_example_documents_home_assistant() -> None:
         ({"ROUTER_USE_SSL": "maybe"}, "ROUTER_USE_SSL"),
         ({"ROUTER_PASSWORD": ""}, "ROUTER_PASSWORD"),
         ({"UPDATE_OUI_WEEKLY": "no"}, "UPDATE_OUI_WEEKLY"),
+        ({"NOTIFY_KIND": "webhook"}, "NOTIFY_URL"),
+        ({"NOTIFY_SECRET": "abc"}, "NOTIFY_URL"),
+        ({"NOTIFY_URL": "192.0.2.10:8123/api/webhook/x"}, "NOTIFY_URL"),
+        ({"NOTIFY_URL": "http://192.0.2.10:8123/api/webhook/x y"}, "NOTIFY_URL"),
+        ({"NOTIFY_URL": "http://user:pw@192.0.2.10/hook"}, "NOTIFY_URL"),
+        ({"NOTIFY_URL": "http://192.0.2.10/hook#frag"}, "NOTIFY_URL"),
+        ({"NOTIFY_URL": "http:///hook"}, "NOTIFY_URL"),
+        ({"NOTIFY_URL": "https://ntfy.example.com/a.b", "NOTIFY_KIND": "ntfy"}, "NOTIFY_URL"),
+        ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_KIND": "email"}, "NOTIFY_KIND"),
+        ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_EVENTS": "new_device,joined"}, "NOTIFY_EVENTS"),
+        ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_EVENTS": " , "}, "NOTIFY_EVENTS"),
+        ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_RANDOM_MACS": "yes"}, "NOTIFY_RANDOM_MACS"),
+        ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_QUIET_HOURS": "22-07"}, "NOTIFY_QUIET_HOURS"),
+        ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_QUIET_HOURS": "24:00-07:00"}, "NOTIFY_QUIET_HOURS"),
+        ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_QUIET_HOURS": "07:00-07:00"}, "NOTIFY_QUIET_HOURS"),
+        ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_SECRET": "sécret"}, "NOTIFY_SECRET"),
     ],
 )
 def test_env_validation_rejects(change: dict[str, str], needle: str, tmp_path: Path) -> None:
@@ -291,7 +388,13 @@ def test_env_file_must_be_0600(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("shell", SHELLS)
 def test_secrets_never_printed(shell: list[str], tmp_path: Path) -> None:
-    env = {**BASE_ENV, **HA_ENV, "API_TOKEN": TOKEN}
+    env = {
+        **BASE_ENV,
+        **HA_ENV,
+        "API_TOKEN": TOKEN,
+        "NOTIFY_URL": NOTIFY_URL,
+        "NOTIFY_SECRET": NOTIFY_SECRET,
+    }
     env_file = write_env(tmp_path, env)
     out = tmp_path / "config.toml"
     results = [
@@ -305,6 +408,7 @@ def test_secrets_never_printed(shell: list[str], tmp_path: Path) -> None:
         assert PASSWORD not in combined
         assert TOKEN not in combined
         assert HA_TOKEN not in combined
+        assert NOTIFY_SECRET not in combined
 
 
 @pytest.mark.parametrize("shell", SHELLS)
@@ -589,6 +693,27 @@ def test_legacy_config_with_hand_added_home_assistant_stops(
     assert conf.read_bytes() == edited
     assert os.listdir(conf.parent) == ["config.toml"]
     assert_no_secrets(proc)
+
+
+def test_legacy_config_with_hand_added_notify_stops(tmp_path: Path) -> None:
+    conf = conf_path(tmp_path)
+    assert write_conf(["sh"], tmp_path, BASE_ENV, conf).returncode == 0
+    hand = f'\n[notify]\nurl = "{NOTIFY_URL}"\nkind = "webhook"\nsecret = "{HAND_SECRET}"\n'
+    conf.write_text(strip_checksum(conf.read_text()) + hand)
+    edited = conf.read_bytes()
+    proc = write_conf(["sh"], tmp_path, BASE_ENV, conf)  # NOTIFY_URL empty
+    assert proc.returncode != 0
+    assert "config.toml was edited by hand" in proc.stderr
+    assert listed(proc.stderr, "notify.url", "NOTIFY_URL"), proc.stderr
+    assert listed(proc.stderr, "notify.secret", "NOTIFY_SECRET"), proc.stderr
+    assert conf.read_bytes() == edited
+    assert_no_secrets(proc)
+
+    # The same settings moved into setup.env replace the hand edit.
+    env = {**BASE_ENV, "NOTIFY_URL": NOTIFY_URL, "NOTIFY_SECRET": HAND_SECRET}
+    proc = write_conf(["sh"], tmp_path, env, conf)
+    assert proc.returncode == 0, proc.stderr
+    assert tomllib.loads(conf.read_text())["notify"]["secret"] == HAND_SECRET
 
 
 def test_legacy_check_through_render_hook(tmp_path: Path) -> None:

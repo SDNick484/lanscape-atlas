@@ -665,6 +665,11 @@ kind = "ntfy"
 quiet_hours = "22:00-07:00"
 ```
 
+On a scripted install, set these in `setup.env` instead (`NOTIFY_URL`, `NOTIFY_KIND`,
+`NOTIFY_SECRET`, `NOTIFY_EVENTS`, `NOTIFY_RANDOM_MACS`, `NOTIFY_QUIET_HOURS`; see
+`deploy/setup.env.example`) and re-run the installer. `hold_min` and `timeout_s` keep their
+defaults there.
+
 Online and offline notifications are off for every device until you set **Online/offline
 alerts** to `on` on its page (or set the device field `notify_presence` to `true` through the
 API or MCP). New-device notifications do not depend on it.
@@ -694,6 +699,36 @@ Put a token in `secret` (or `LANSCAPE_NOTIFY_SECRET`): it is sent as
 `Authorization: Bearer <secret>` and never logged. Logs and the Status page name the target
 by scheme and host only, because an ntfy topic name works like a password on a public
 server.
+
+### Home Assistant
+
+To get a phone notification through the Home Assistant Companion app, create an automation
+with a **Webhook** trigger (POST, local only) and point atlas at it with `kind = "webhook"`
+and `url = "http://ADDRESS:8123/api/webhook/WEBHOOK_ID"`. Use a long random webhook ID: anyone
+on the LAN who knows it can trigger the automation. Atlas always verifies TLS, so if Home Assistant
+serves HTTPS, use `https://` and the host name on its certificate (for example
+`https://ha.example.com/api/webhook/WEBHOOK_ID`), resolved to Home Assistant's LAN address:
+`local_only` refuses a request that arrives through a public proxy. The automation can read every field of
+the payload, for example:
+
+```yaml
+triggers:
+  - trigger: webhook
+    webhook_id: atlas-new-device-CHANGE-ME
+    allowed_methods: [POST]
+    local_only: true
+conditions:
+  - condition: template
+    value_template: "{{ trigger.json.event == 'new_device' }}"
+actions:
+  - action: notify.mobile_app_PHONE
+    data:
+      title: "{{ trigger.json.title }}"
+      message: "{{ trigger.json.message }}"
+      data:
+        clickAction: https://atlas.example.com/inbox
+mode: queued
+```
 
 ## Home Screen app and theme
 
@@ -963,7 +998,7 @@ Neither tool detects bare 12-hex-digit MACs without separators (for example
 |---|---|
 | 2 (done) | Floor plan: upload an image or SVG, draw rooms, drag devices onto them |
 | 3 (done) | Bluetooth "Find" via Home Assistant and ESP32/ESPHome Bluetooth proxies, with rough room location |
-| 4 | MQTT / Home Assistant publishing; new-device and online/offline notifications (done) |
+| 4 (done) | New-device and online/offline notifications, to Home Assistant through a webhook trigger or to ntfy. Publishing devices to Home Assistant as MQTT entities is not planned. |
 | 5 | Z-Wave devices via Hubitat or Home Assistant |
 
 ## License

@@ -47,6 +47,9 @@ Everything on `main` so far, by build phase.
   `release` job (`deploy/rehearse.sh`).
 - Notifications to a webhook or an ntfy topic for new devices, and per-device
   online and offline alerts (opt-in).
+- The installer renders `[notify]` from `NOTIFY_*` keys in `setup.env`, so a scripted
+  install can turn notifications on without a hand edit to `config.toml`. The README shows
+  a Home Assistant webhook automation that receives them.
 - Live updates over server-sent events, so open pages refresh when something changes.
 - Installable home screen app, and a light, dark or system theme switch.
 - Keyboard access to placing devices on the plan and linking topology nodes.
