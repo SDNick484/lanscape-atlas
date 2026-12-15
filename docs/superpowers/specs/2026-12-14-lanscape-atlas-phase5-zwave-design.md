@@ -1,6 +1,6 @@
 # lanscape-atlas — Phase 5 Design: Z-Wave through Hubitat
 
-**Status:** Draft for the owner's review (2026-12-14).
+**Status:** Approved by the owner (2026-12-14).
 **Scope:** Phase 5 of §11 of the Phase 1 design. Phases 1 to 4 are complete, including
 Phase 4's installer keys (`NOTIFY_*`, PR #120, merged 2026-12-15).
 **Supersedes:** the Phase 1 roadmap row's `address=homeid:node` (§5.1) and "Hubitat or Home
@@ -109,7 +109,9 @@ alert for every opted-in device and offer "Replaces" buttons as the nodes come b
 - **A poll fails** (collector error, nothing written, presence frozen per §5.4) when
   either endpoint fails or is not JSON, `nodes` is missing or not a list, `enabled` or
   `healthy` is false, `nodes` is empty while Atlas has Z-Wave devices in the mesh, or
-  more than half of the devices in the mesh are missing at once.
+  at least two and more than half of the devices in the mesh are missing at once. (The
+  "at least two" keeps a one-device exclusion in a very small mesh from being refused;
+  added in the plan.)
 - **Leaving the mesh takes two polls.** A device id missing from one successful poll is
   marked `in_mesh = 0` only if it is still missing from the next successful poll. A real
   exclusion is then visible within about four minutes at the default interval.
@@ -138,13 +140,14 @@ The interface's fields:
   re-included device always gets a new one, which is the "new node" the replace flow
   expects.
 - `vendor` = the driver name from the rooms list (for example "Zooz Zen76 S2 Switch").
-- `hints` (JSON) = `{"node_id", "zwave_type", "security", "hubitat_name",
-  "hubitat_room_id"}` from the last poll.
+- `hints` (JSON) = `{"hubitat_name", "hubitat_room_id"}` from the last poll, both as
+  strings (the hint loader keeps only strings). Node data lives in `zwave_state`.
 - `is_random` = 0. No `ip_lease` rows.
 
 A node with no `deviceId` is a **ghost** (a node id the controller still holds with no
-Hubitat device behind it). Ghosts are not stored as interfaces or devices. They are
-recomputed each poll and shown in the mesh views and on the status page (§6).
+Hubitat device behind it). Ghosts are not stored as interfaces or devices. Each
+successful poll replaces the `zwave_ghost` rows (§5.2), and the mesh views and the status
+page show them (§6).
 
 The hub itself is the Atlas device whose current IPv4 lease matches the host in
 `[hubitat] url`, resolved at query time. It is already an Atlas device by its MAC. If no
@@ -158,9 +161,12 @@ design)**
   - `node_id` INTEGER NOT NULL, `route` TEXT (the hop list as decimal node ids, JSON),
     `speed` TEXT, `rssi_db` INTEGER, `per` INTEGER, `neighbors` INTEGER,
     `route_changes` INTEGER, `msg_count` INTEGER, `node_state` TEXT, `last_heard` TEXT
-    (Hubitat's `lastTime`, UTC), `polled_at` TEXT NOT NULL
-  - `in_mesh` INTEGER NOT NULL: 0 once the device id is missing from a successful poll
-    (excluded, §5.5)
+    (Hubitat's `lastTime`, UTC), `zwave_type` TEXT, `security` TEXT, `polled_at` TEXT NOT
+    NULL
+  - `missing_polls` INTEGER NOT NULL DEFAULT 0: successful polls in a row that lacked the
+    device id
+  - `in_mesh` INTEGER NOT NULL DEFAULT 1: 0 once `missing_polls` reaches 2 (excluded,
+    §4.3, §5.5); back to 1 if the device id ever returns
 - **`zwave_sample`**: recent history.
   - `interface_id` INTEGER NOT NULL REFERENCES interface(id) ON DELETE CASCADE
   - `at` TEXT NOT NULL, plus the same value columns as `zwave_state`
@@ -170,6 +176,8 @@ design)**
     day per device: 30 devices for 30 days is about 22k rows.
   - Keyed by interface, not device, so after a replace each node's history stays its
     own and the device page shows both (§6.3).
+- **`zwave_ghost`**: ghost nodes from the last successful poll.
+  - `node_id` INTEGER PRIMARY KEY, `first_seen` TEXT NOT NULL, `last_seen` TEXT NOT NULL
 - **`hubitat_room`**: the room mapping (§5.3).
   - `id` INTEGER PRIMARY KEY (Hubitat's room id), `name` TEXT NOT NULL (from Hubitat),
     `place_id` INTEGER REFERENCES place(id) ON DELETE SET NULL, `last_seen` TEXT NOT NULL
