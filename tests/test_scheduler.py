@@ -15,13 +15,21 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from tzlocal import get_localzone
 
-from conftest import T0
+from conftest import T0, dump_state
+from helpers.fake_hubitat import fixture_json
 from lanscape_atlas import collectors as collectors_pkg
 from lanscape_atlas import scheduler as scheduler_mod
 from lanscape_atlas.clock import iso
 from lanscape_atlas.collectors import REGISTRY, build_collectors
 from lanscape_atlas.collectors.arp import ArpCollector
-from lanscape_atlas.config import BluetoothSettings, CollectorSettings, RouterSettings, Settings
+from lanscape_atlas.collectors.base import CollectorError
+from lanscape_atlas.config import (
+    BluetoothSettings,
+    CollectorSettings,
+    HubitatSettings,
+    RouterSettings,
+    Settings,
+)
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.scheduler import (
     BACKOFF_CAP_S,
@@ -31,6 +39,7 @@ from lanscape_atlas.scheduler import (
     start_scheduler,
     stop_scheduler,
 )
+from lanscape_atlas.zwave.parse import HubitatPoll, parse_details, parse_rooms
 
 MAC = "00:00:5e:00:53:01"
 IP = "192.0.2.10"
@@ -1241,3 +1250,205 @@ def test_record_status_ok_keeps_the_counts(runner, db) -> None:
     runner.record_status("arp", None)
     st = status(db, "arp")
     assert (st["run_created"], st["run_updated"], st["run_unattached"]) == (3, 2, 1)
+
+
+# ------------------------------------------------------------------ Hubitat (Phase 5)
+
+HUB_IDS = tuple(range(101, 111))  # the Hubitat device ids in the fixture
+
+
+def hub_poll(at, *, without: tuple[int, ...] = ()) -> HubitatPoll:
+    """The fixture poll at ``at``, without the listed Hubitat device ids."""
+    nodes = tuple(
+        n
+        for n in parse_details(fixture_json("hubitat_zwave_details.json"))
+        if n.device_id not in without
+    )
+    rooms, room_of, driver_of = parse_rooms(fixture_json("hubitat_rooms.json"))
+    return HubitatPoll(at, nodes, rooms, room_of, driver_of)
+
+
+class FakeHub:
+    """A ``hubitat`` collector that returns the fixture poll, or raises ``exc``."""
+
+    name = "hubitat"
+    timeout_s = 1.0
+
+    def __init__(self, clock, exc: BaseException | None = None) -> None:
+        self.clock = clock
+        self.exc = exc
+        self.without: tuple[int, ...] = ()
+        self.calls = 0
+
+    async def collect(self) -> HubitatPoll:
+        self.calls += 1
+        if self.exc is not None:
+            raise self.exc
+        return hub_poll(self.clock(), without=self.without)
+
+
+def zwave_online(db) -> set[int]:
+    """Online flags of the Z-Wave devices, as a set of the values seen."""
+    return {
+        r[0]
+        for r in db.execute(
+            "select d.online from device d join interface i on i.device_id = d.id"
+            " where i.kind = 'zwave'"
+        )
+    }
+
+
+async def test_runner_routes_poll_to_ingest_zwave(runner, db, clock, monkeypatch) -> None:
+    """A parsed poll goes to ``ingest_zwave``; observation lists still go to ``ingest``."""
+    calls: list[str] = []
+    real_zwave, real_ingest = runner.ingestor.ingest_zwave, runner.ingestor.ingest
+    monkeypatch.setattr(
+        runner.ingestor, "ingest_zwave", lambda p: calls.append("zwave") or real_zwave(p)
+    )
+    monkeypatch.setattr(
+        runner.ingestor, "ingest", lambda o: calls.append("ingest") or real_ingest(o)
+    )
+    out = await runner.run_once(FakeHub(clock))
+    assert out.ok and out.error is None
+    assert out.result is not None and out.result.created == 10
+    await runner.run_once(FakeCollector("arp", [obs("arp", MAC, IP)]))
+    assert calls == ["zwave", "ingest"]
+    assert db.execute("select count(*) from interface where kind = 'zwave'").fetchone()[0] == 10
+    st = status(db, "hubitat")
+    assert st["consecutive_failures"] == 0 and st["last_ok"] == iso(clock())
+    assert (st["run_created"], st["run_updated"]) == (10, 0)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [OSError("hub unreachable"), CollectorError("hubitat: HTTP 500 from /hub2/roomsList")],
+)
+async def test_failed_poll_freezes_zwave_presence(runner, db, clock, events, exc) -> None:
+    """Review Focus 1: while the hub's polls fail, no Z-Wave device is marked offline.
+
+    A device with a MAC still goes offline on time, through both presence paths.
+    """
+    hub = FakeHub(clock)
+    assert (await runner.run_once(hub)).ok
+    await runner.run_once(FakeCollector("arp", [obs("arp", MAC, IP)]))
+    mac_device = db.execute("select device_id from interface where address = ?", (MAC,)).fetchone()[
+        0
+    ]
+    assert not runner.ingestor.zwave_frozen
+    hub.exc = exc
+    clock.advance(minutes=2)
+    out = await runner.run_once(hub)
+    assert not out.ok
+    assert runner.ingestor.zwave_frozen
+    events.recorded.clear()
+    clock.advance(hours=3)  # far past the grace: the hub is down for a long while
+    runner.ingestor.refresh_presence()
+    assert zwave_online(db) == {1}
+    assert _offline_events(events) == [mac_device]
+    runner.ingestor.ingest([])  # an ingest run applies the same freeze
+    assert zwave_online(db) == {1}
+    assert _offline_events(events) == [mac_device]
+
+
+async def test_success_unfreezes(runner, db, clock, events) -> None:
+    hub = FakeHub(clock, exc=OSError("hub unreachable"))
+    await runner.run_once(hub)
+    assert runner.ingestor.zwave_frozen
+    hub.exc = None
+    assert (await runner.run_once(hub)).ok
+    assert not runner.ingestor.zwave_frozen
+    # Unfrozen, a device that stops being seen goes offline after the grace as usual.
+    clock.advance(hours=1)
+    runner.ingestor.refresh_presence()
+    assert zwave_online(db) == {0}
+    assert len(_offline_events(events)) == 10
+
+
+async def test_poll_rejected_is_collector_failure(runner, db, clock, events) -> None:
+    """A poll that looks like a hub restarting is a failed run: recorded, frozen, unwritten."""
+    hub = FakeHub(clock)
+    await runner.run_once(hub)
+    before = dump_state(db)
+    hub.without = HUB_IDS[:6]  # 6 of 10 missing at once
+    clock.advance(minutes=2)
+    out = await runner.run_once(hub)
+    assert not out.ok and out.result is None
+    assert out.error is not None and out.error.startswith("PollRejected: hubitat: 6 of 10")
+    st = status(db, "hubitat")
+    assert st["last_error"] == out.error and st["last_error_at"] == iso(clock())
+    assert st["consecutive_failures"] == 1
+    assert st["next_run_at"] == iso(clock() + timedelta(seconds=240))  # 120 s base, doubled
+    assert runner.ingestor.zwave_frozen
+    after = dump_state(db)
+    assert {k: v for k, v in after.items() if k != "collector_status"} == {
+        k: v for k, v in before.items() if k != "collector_status"
+    }
+    events.recorded.clear()
+    clock.advance(hours=1)
+    runner.ingestor.refresh_presence()
+    assert zwave_online(db) == {1}
+    assert _offline_events(events) == []
+
+
+async def test_only_hubitat_runs_move_the_freeze(runner, clock) -> None:
+    """Only the hubitat collector's runs move the freeze."""
+    await runner.run_once(FakeCollector("arp", exc=OSError("down")))
+    assert not runner.ingestor.zwave_frozen
+    await runner.run_once(FakeHub(clock, exc=OSError("down")))
+    await runner.run_once(FakeCollector("arp", [obs("arp", MAC, IP)]))
+    assert runner.ingestor.zwave_frozen
+
+
+async def test_startup_hold_waits_for_hubitat(settings, runner, svc, clock) -> None:
+    """The hubitat collector is an interval collector: the startup hold waits for its first
+    successful run, and a failed run does not end it."""
+    hub = FakeHub(clock, exc=OSError("hub unreachable"))
+    sched = await start_scheduler(settings, runner, [hub], svc)
+    sched.pause()
+    try:
+        assert runner.ingestor.offline_sweep_waiting == {"hubitat"}
+        await runner.run_once(hub)
+        assert runner.ingestor.offline_sweep_waiting == {"hubitat"}
+        hub.exc = None
+        await runner.run_once(hub)
+        assert runner.ingestor.offline_sweep_ready
+    finally:
+        await stop_scheduler(sched, [hub], runner)
+
+
+async def test_prune_job_prunes_zwave(tmp_path, runner, svc, monkeypatch, caplog) -> None:
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(svc, "prune_observations", lambda d: 0)
+    monkeypatch.setattr(svc, "prune_ble", lambda d: 0)
+    monkeypatch.setattr(svc, "prune_history", lambda d: calls.append(("history", d)) or 0)
+    monkeypatch.setattr(svc, "prune_zwave", lambda d: calls.append(("zwave", d)) or 0)
+    await scheduler_mod._prune_job(svc, 3, 14, 0, 0, 0, 365, zwave_days=9)
+    assert calls == [("zwave", 9), ("history", 365)]  # the change log still goes last
+    calls.clear()
+    await scheduler_mod._prune_job(svc, 3, 14, 0, 0, 0, 0)  # 0 (no [hubitat]) skips it
+    assert calls == []
+
+    # start_scheduler passes [hubitat] retention_days, and nothing without [hubitat].
+    for hubitat, expected in (
+        (HubitatSettings(url="http://192.0.2.20", retention_days=9), [("zwave", 9)]),
+        (None, []),
+    ):
+        calls.clear()
+        s = Settings(data_dir=tmp_path, history_retention_days=0, hubitat=hubitat)
+        sched = await start_scheduler(s, runner, [], svc)
+        sched.pause()
+        try:
+            j = sched.get_job("prune")
+            await j.func(*j.args)
+            assert calls == expected
+        finally:
+            await stop_scheduler(sched, [], runner)
+
+    def boom(_d):
+        raise RuntimeError("db gone")
+
+    calls.clear()
+    monkeypatch.setattr(svc, "prune_zwave", boom)
+    await scheduler_mod._prune_job(svc, 3, 14, 0, 0, 0, 365, zwave_days=9)  # must not raise
+    assert "Z-Wave sample prune failed" in caplog.text
+    assert calls == [("history", 365)]

@@ -12,6 +12,11 @@ commit, as request handlers already do.
 
 A collector that hangs, raises, or whose results fail to ingest is recorded in
 ``collector_status`` and backed off; it never stops the other jobs.
+
+The ``hubitat`` collector returns a parsed poll instead of observations; it goes to
+``Ingestor.ingest_zwave``. Each of its runs also sets the Ingestor's Z-Wave presence
+freeze: on while the last run failed (collect, or a poll the ingest rejected), off after
+a success, so a hub that is rebooting or unreachable never sends offline alerts.
 """
 
 from __future__ import annotations
@@ -32,11 +37,12 @@ from tzlocal import get_localzone
 
 from lanscape_atlas.backoff import capped_backoff
 from lanscape_atlas.clock import Clock, iso
-from lanscape_atlas.collectors.base import Collector, CollectorError
+from lanscape_atlas.collectors.base import Collector
 from lanscape_atlas.config import Settings, default_collectors
 from lanscape_atlas.ingest import Ingestor, IngestResult
 from lanscape_atlas.service import Service
 from lanscape_atlas.store.db import write_transaction
+from lanscape_atlas.zwave.parse import HubitatPoll
 
 if TYPE_CHECKING:
     from lanscape_atlas.bluetooth.runtime import BluetoothRuntime
@@ -58,6 +64,8 @@ PRUNE_HOUR, PRUNE_MINUTE = 4, 41
 # scan should not start mid-morning after the host was suspended). Interval jobs have no
 # limit: with ``coalesce`` they run once, however many firings were missed.
 CRON_MISFIRE_GRACE_S = 3600
+# The collector whose runs freeze and thaw Z-Wave presence (Ingestor.set_zwave_frozen).
+ZWAVE_COLLECTOR = "hubitat"
 
 # Worker-thread calls started by run_blocking and not yet finished (any event loop).
 _in_flight: set[asyncio.Future[Any]] = set()
@@ -244,17 +252,20 @@ class CollectorRunner:
 
     async def _run_once(self, c: Collector) -> RunOutcome:
         try:
-            observations = await asyncio.wait_for(
-                c.collect(), timeout=c.timeout_s + TIMEOUT_GRACE_S
-            )
-            if not isinstance(observations, list):
-                # A Hubitat poll needs ingest_zwave, which the scheduler wires up later.
-                raise CollectorError(f"{c.name}: a parsed poll has no ingest path yet")
-            result = await run_blocking(self.ingestor.ingest, observations)
+            collected = await asyncio.wait_for(c.collect(), timeout=c.timeout_s + TIMEOUT_GRACE_S)
+            if isinstance(collected, HubitatPoll):
+                result = await run_blocking(self.ingestor.ingest_zwave, collected)
+            else:
+                result = await run_blocking(self.ingestor.ingest, collected)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - one collector must never stop the others
+            if c.name == ZWAVE_COLLECTOR:
+                # Nothing was written; until a poll succeeds, no Z-Wave device goes offline.
+                self.ingestor.set_zwave_frozen(True)
             return await self._fail(c, e, "failed")
+        if c.name == ZWAVE_COLLECTOR:
+            self.ingestor.set_zwave_frozen(False)
         # Ingested: counts toward ending the startup hold on the offline sweep.
         self.ingestor.note_collector_run(c.name)
         log.info(
@@ -353,14 +364,17 @@ async def _prune_job(
     lease_days: int = 0,
     service_days: int = 0,
     history_days: int = 0,
+    zwave_days: int = 0,
 ) -> None:
     """Nightly prune; each prune runs even if another fails.
 
     ``device_days``, ``lease_days``, ``service_days`` and ``history_days`` are the expiry
     settings (``Settings.uncurated_device_retention_days`` and friends); ``0`` skips that
     rule. Devices go first, so the leases and services of a forgotten device leave with it
-    (logged), and the other two only see what remains. The change log goes last, so
-    tonight's own batch from the device expiry is never a candidate.
+    (logged), and the other two only see what remains. ``zwave_days`` is
+    ``[hubitat] retention_days`` for the Z-Wave history (``0``, no ``[hubitat]``, skips it).
+    The change log goes last, so tonight's own batch from the device expiry is never a
+    candidate.
     """
     try:
         n = await run_blocking(service.prune_observations, days)
@@ -390,6 +404,12 @@ async def _prune_job(
             log.info("pruned %d services not seen for %d days", n, service_days)
         except Exception:  # noqa: BLE001
             log.exception("stale service prune failed")
+    if zwave_days:
+        try:
+            n = await run_blocking(service.prune_zwave, zwave_days)
+            log.info("pruned %d Z-Wave samples older than %d days", n, zwave_days)
+        except Exception:  # noqa: BLE001
+            log.exception("Z-Wave sample prune failed")
     if history_days:
         try:
             n = await run_blocking(service.prune_history, history_days)
@@ -464,6 +484,7 @@ async def start_scheduler(
             settings.closed_lease_retention_days,
             settings.service_retention_days,
             settings.history_retention_days,
+            settings.hubitat.retention_days if settings.hubitat is not None else 0,
         ],
         id="prune",
         name="prune",
