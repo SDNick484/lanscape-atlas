@@ -79,6 +79,14 @@ candidate_min_rssi = -80
 # quiet_hours = "22:00-07:00"                    # local time; nothing is sent inside it
 # timeout_s = 10
 
+# Optional: read Z-Wave devices and their mesh routes from a Hubitat hub (read-only, over
+# the hub's local http web server; no login). Uncomment and set url to enable the "hubitat"
+# collector below. url is the hub's address only: no user, path, or query. retention_days
+# is how long the Z-Wave history (zwave_sample) is kept, pruned nightly.
+# [hubitat]
+# url = "http://192.0.2.20"
+# retention_days = 30
+
 # The router allows one admin session at a time. 120 s is atlas's own default;
 # deploy/setup-alpine.sh writes 300 s (ASUSROUTER_INTERVAL_S in setup.env) so polling does
 # not log you out of the router's web UI.
@@ -106,3 +114,10 @@ timeout_s = 10
 enabled = true
 cron = "17 3 * * *"
 timeout_s = 1800
+
+# Optional: the Hubitat poll, on when [hubitat] is set (enabled = false turns it off). A
+# slower interval lengthens the presence grace (twice the interval) for every device.
+# [collectors.hubitat]
+# enabled = true
+# interval_s = 120
+# timeout_s = 15

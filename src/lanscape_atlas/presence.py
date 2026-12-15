@@ -1,7 +1,8 @@
 """How long a device may go unseen before it is marked offline.
 
-The grace follows how often the collectors that see every device by MAC address run, so a
-slow scan cannot make devices flap offline between runs. The result feeds
+The grace follows how often the collectors that see every device by MAC address (and the
+Hubitat poll, for Z-Wave nodes) run, so a slow scan cannot make devices flap offline between
+runs. The result feeds
 :class:`lanscape_atlas.ingest.Ingestor` (``grace`` and ``mobile_grace``); code that needs the
 effective values reads them from the ingestor, not from the settings.
 """
@@ -14,9 +15,11 @@ from datetime import timedelta
 from lanscape_atlas.config import Settings
 
 # Interval collectors whose sightings carry a MAC address and so keep every device's
-# presence fresh. ``mdns`` and ``ssdp`` are IP-only and only add sightings to devices these
-# already found; ``nmap_light`` runs nightly by cron.
-PRESENCE_COLLECTORS = ("asusrouter", "arp")
+# presence fresh, and ``hubitat``, whose Z-Wave nodes are seen only by that poll (a slow
+# hubitat interval then lengthens the grace for every device). ``mdns`` and ``ssdp`` are
+# IP-only and only add sightings to devices these already found; ``nmap_light`` runs nightly
+# by cron.
+PRESENCE_COLLECTORS = ("asusrouter", "arp", "hubitat")
 
 DEFAULT_GRACE = timedelta(minutes=10)
 DEFAULT_MOBILE_GRACE = timedelta(minutes=30)

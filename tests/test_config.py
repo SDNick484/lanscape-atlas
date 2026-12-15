@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import re
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from lanscape_atlas.config import load_settings
+from lanscape_atlas.config import CollectorSettings, HubitatSettings, load_settings
+from lanscape_atlas.presence import PRESENCE_COLLECTORS, presence_timing
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -401,7 +403,14 @@ def test_example_config_names_every_key_and_secret_variable() -> None:
     from lanscape_atlas import config
 
     text = (ROOT / "config.example.toml").read_text()
-    top_level = config._TOP_KEYS - {"router", "home_assistant", "bluetooth", "collectors", "notify"}
+    top_level = config._TOP_KEYS - {
+        "router",
+        "home_assistant",
+        "bluetooth",
+        "collectors",
+        "notify",
+        "hubitat",
+    }
     for key in sorted(top_level):
         assert re.search(rf"^#? ?{key} = ", text, re.M), key
     for table, keys in config._TABLE_KEYS.items():
@@ -421,3 +430,121 @@ def test_example_config_bluetooth_values_are_the_defaults() -> None:
     s = load_settings(ROOT / "config.example.toml", env={})
     assert s.bluetooth == load_settings(Path("/nonexistent/config.toml"), env={}).bluetooth
     assert "flush_s = 60" in (ROOT / "config.example.toml").read_text()
+
+
+def _hubitat(tmp_path: Path, body: str) -> Path:
+    p = tmp_path / "c.toml"
+    p.write_text(body)
+    return p
+
+
+def test_hubitat_absent_is_none_and_collector_disabled(tmp_path: Path) -> None:
+    s = load_settings(tmp_path / "missing.toml", env={})
+    assert s.hubitat is None
+    assert s.collectors["hubitat"] == CollectorSettings(False, 120, None, 15)
+    s = load_settings(_hubitat(tmp_path, '[hubitat]\nurl = ""\n'), env={})
+    assert s.hubitat is None and s.collectors["hubitat"].enabled is False
+    # Without a hub there is nothing to talk to, even if the collector is switched on.
+    p = _hubitat(tmp_path, "[collectors.hubitat]\nenabled = true\n")
+    assert load_settings(p, env={}).collectors["hubitat"].enabled is False
+
+
+def test_hubitat_loaded(tmp_path: Path) -> None:
+    p = _hubitat(tmp_path, '[hubitat]\nurl = "http://192.0.2.20/"\n')
+    s = load_settings(p, env={})
+    assert s.hubitat == HubitatSettings(url="http://192.0.2.20", retention_days=30)
+    assert s.collectors["hubitat"] == CollectorSettings(True, 120, None, 15)
+
+
+def test_hubitat_url_keeps_scheme_and_port(tmp_path: Path) -> None:
+    p = _hubitat(tmp_path, '[hubitat]\nurl = "https://192.0.2.20:8443"\nretention_days = 7\n')
+    h = load_settings(p, env={}).hubitat
+    assert h == HubitatSettings(url="https://192.0.2.20:8443", retention_days=7)
+
+
+@pytest.mark.parametrize(
+    "url", ["ftp://192.0.2.20", "192.0.2.20", "http://", "http://192.0.2.20:99999"]
+)
+def test_hubitat_url_must_be_http_or_https(tmp_path: Path, url: str) -> None:
+    p = _hubitat(tmp_path, f'[hubitat]\nurl = "{url}"\n')
+    with pytest.raises(ValueError, match="hubitat.url"):
+        load_settings(p, env={})
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://u:p@192.0.2.20",
+        "http://u@192.0.2.20",
+        "http://192.0.2.20/x",
+        "http://192.0.2.20?a=1",
+        "http://192.0.2.20#top",
+    ],
+)
+def test_hubitat_url_rejects_userinfo_path_query(tmp_path: Path, url: str) -> None:
+    p = _hubitat(tmp_path, f'[hubitat]\nurl = "{url}"\n')
+    with pytest.raises(ValueError, match="hubitat.url"):
+        load_settings(p, env={})
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_hubitat_retention_must_be_positive(tmp_path: Path, value: str) -> None:
+    p = _hubitat(tmp_path, f'[hubitat]\nurl = "http://192.0.2.20"\nretention_days = {value}\n')
+    with pytest.raises(ValueError, match="hubitat.retention_days"):
+        load_settings(p, env={})
+
+
+@pytest.mark.parametrize("value", ['"30"', "true"])
+def test_hubitat_retention_must_be_an_integer(tmp_path: Path, value: str) -> None:
+    p = _hubitat(tmp_path, f'[hubitat]\nurl = "http://192.0.2.20"\nretention_days = {value}\n')
+    with pytest.raises(ValueError, match="retention_days"):
+        load_settings(p, env={})
+
+
+def test_collectors_hubitat_enabled_false_wins(tmp_path: Path) -> None:
+    p = _hubitat(
+        tmp_path,
+        '[hubitat]\nurl = "http://192.0.2.20"\n[collectors.hubitat]\nenabled = false\n',
+    )
+    s = load_settings(p, env={})
+    assert s.hubitat is not None and s.collectors["hubitat"].enabled is False
+
+
+def test_collectors_hubitat_overrides_interval_and_timeout(tmp_path: Path) -> None:
+    p = _hubitat(
+        tmp_path,
+        '[hubitat]\nurl = "http://192.0.2.20"\n'
+        "[collectors.hubitat]\ninterval_s = 300\ntimeout_s = 5\n",
+    )
+    assert load_settings(p, env={}).collectors["hubitat"] == CollectorSettings(True, 300, None, 5)
+
+
+def test_hubitat_keys_are_not_flagged_unknown(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    p = _hubitat(tmp_path, '[hubitat]\nurl = "http://192.0.2.20"\nretention_days = 10\n')
+    with caplog.at_level("WARNING", logger="lanscape_atlas.config"):
+        load_settings(p, env={})
+    assert [r for r in caplog.records if r.name == "lanscape_atlas.config"] == []
+
+
+def test_grace_follows_slow_hubitat_interval(tmp_path: Path) -> None:
+    assert "hubitat" in PRESENCE_COLLECTORS
+    p = _hubitat(
+        tmp_path,
+        '[hubitat]\nurl = "http://192.0.2.20"\n[collectors.hubitat]\ninterval_s = 900\n',
+    )
+    timing = presence_timing(load_settings(p, env={}))
+    assert timing.grace == timedelta(minutes=30)
+    assert timing.mobile_grace == timedelta(minutes=90)
+
+
+def test_disabled_hubitat_does_not_stretch_the_grace(tmp_path: Path) -> None:
+    p = _hubitat(tmp_path, "[collectors.hubitat]\ninterval_s = 900\n")
+    assert presence_timing(load_settings(p, env={})).grace == timedelta(minutes=10)
+
+
+def test_example_config_hubitat_is_optional_and_valid() -> None:
+    text = (ROOT / "config.example.toml").read_text()
+    assert "# [hubitat]" in text and "\n[hubitat]" not in text
+    assert load_settings(ROOT / "config.example.toml", env={}).hubitat is None
