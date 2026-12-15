@@ -175,16 +175,15 @@
 
 **Files:**
 - Modify: `src/lanscape_atlas/scheduler.py`, `src/lanscape_atlas/ingest/ingestor.py` (`_update_presence`), `src/lanscape_atlas/notify.py` (`build_notice`)
-- Create: `src/lanscape_atlas/service/zwave_queries.py` (only `notice_detail` here; Task 8 adds the rest)
 - Test: `tests/test_scheduler.py`, `tests/test_ingest_presence.py`, `tests/test_notify.py`
 
 **Interfaces:**
-- Consumes: `HubitatCollector` (Task 4), `Ingestor.ingest_zwave`, `PollRejected` (Task 5), `Service.prune_zwave` (Task 6).
+- Consumes: `HubitatCollector` (Task 4), `Ingestor.ingest_zwave`, `PollRejected` (Task 5), `Service.prune_zwave` (Task 6), `zwave_queries.notice_detail` (Task 8).
 - Produces:
   - `CollectorRunner._run_once`: a `HubitatPoll` result goes to `ingestor.ingest_zwave`, anything else to `ingestor.ingest`. On a failed `hubitat` run (collect or ingest), `ingestor.set_zwave_frozen(True)`; on success, `set_zwave_frozen(False)`.
   - `Ingestor.set_zwave_frozen(frozen: bool) -> None` and `Ingestor.zwave_frozen -> bool` (thread-safe, like the sweep hold). While frozen, `_update_presence` makes no online-to-offline change for devices whose interfaces are all `kind = 'zwave'`. Online changes still happen.
   - `_prune_job(..., zwave_days: int = 0)` calls `service.prune_zwave(zwave_days)` when non-zero; `start_scheduler` passes `settings.hubitat.retention_days` when `settings.hubitat` is set.
-  - `zwave_queries.notice_detail(conn, device_id: int) -> str | None`: `"Z-Wave, <place name>"`, `"Z-Wave"`, or None when the device has no `zwave` interface. `build_notice` uses it as the detail when `ipv4` and `macs` are empty (the notifier passes it in from `_lookup`).
+  - `build_notice` uses `zwave_queries.notice_detail` as the detail when `ipv4` and `macs` are empty (the notifier passes it in from `_lookup`).
 
 - [ ] **Step 1: Write failing tests:** `test_runner_routes_poll_to_ingest_zwave`; `test_failed_poll_freezes_zwave_presence` (zwave-only device stays online past the grace while frozen; a device with a MAC still goes offline); `test_success_unfreezes`; `test_poll_rejected_is_collector_failure` (status row shows the error, and it freezes); `test_startup_hold_waits_for_hubitat`; `test_prune_job_prunes_zwave`; in `tests/test_notify.py`, `test_zwave_new_device_notice` (message `"Light 1 (Z-Wave, Room A)"`, payload `ipv4` None and `macs` []) and `test_zwave_first_seen_not_treated_as_random`.
 - [ ] **Step 2: Run** `pytest tests/test_scheduler.py tests/test_ingest_presence.py tests/test_notify.py -v`. Expected: FAIL.
@@ -195,7 +194,7 @@
 ### Task 8: Read queries
 
 **Files:**
-- Modify: `src/lanscape_atlas/service/zwave_queries.py`
+- Create: `src/lanscape_atlas/service/zwave_queries.py`
 - Test: `tests/test_zwave_queries.py`
 
 **Interfaces:**
@@ -212,8 +211,9 @@
   - `def hubitat_rooms(conn) -> list[RoomRow]`; `def suggest_place(name: str, places: Sequence[tuple[int, str]]) -> int | None`: case-insensitive exact match, then the same after dropping a possessive `'s` word, then a unique Levenshtein distance ≤ 2, else None.
   - `def replacement_candidates(conn, device_id: int) -> list[tuple[int, str]]`: for a device with a `zwave` interface, the devices whose Z-Wave interface has `in_mesh = 0` and whose `hubitat_name` hint matches this one's (trimmed, case-insensitive).
   - `def ghosts(conn) -> list[tuple[int, str]]` (node id, `first_seen`).
+  - `def notice_detail(conn, device_id: int) -> str | None`: `"Z-Wave, <place name>"`, `"Z-Wave"`, or None when the device has no `zwave` interface.
 
-- [ ] **Step 1: Write failing tests** (seed by ingesting the Task 3 fixture): `test_mesh_counts_relays_and_hops` (repeater node 24 relays 7; its hop to the hub has count 8); `test_weak_hop_rules` (`-15` is weak, `-14` is not; `per` 1 is weak; 3 hops is weak); `test_hub_linked_by_lease`; `test_hub_unlinked_for_hostname`; `test_ghost_in_mesh_nodes`; `test_left_devices_listed_not_drawn`; `test_device_zwave_history_and_route_changes`; `test_device_zwave_after_replace_lists_both_interfaces`; `test_suggest_place` (parametrized: `"Kitchen"` exact, `"Bedoom"` to `"Bedroom"`, `"Alex's Office"` to `"Office"`, two equally close places give None); `test_replacement_candidates_by_hubitat_name`; `test_device_without_zwave_returns_empty`.
+- [ ] **Step 1: Write failing tests** (seed by ingesting the Task 3 fixture): `test_mesh_counts_relays_and_hops` (repeater node 24 relays 7; its hop to the hub has count 8); `test_weak_hop_rules` (`-15` is weak, `-14` is not; `per` 1 is weak; 3 hops is weak); `test_hub_linked_by_lease`; `test_hub_unlinked_for_hostname`; `test_ghost_in_mesh_nodes`; `test_left_devices_listed_not_drawn`; `test_device_zwave_history_and_route_changes`; `test_device_zwave_after_replace_lists_both_interfaces`; `test_suggest_place` (parametrized: `"Kitchen"` exact, `"Bedoom"` to `"Bedroom"`, `"Alex's Office"` to `"Office"`, two equally close places give None); `test_replacement_candidates_by_hubitat_name`; `test_device_without_zwave_returns_empty`; `test_notice_detail` (with a place, without one, and a device with no Z-Wave).
 - [ ] **Step 2: Run** `pytest tests/test_zwave_queries.py -v`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Hop counting in Python over the in-mesh `zwave_state` rows.
 - [ ] **Step 4: Run** the full gate. Expected: clean.
@@ -330,8 +330,8 @@
 ## Order and parallelism
 
 - Tasks 1, 2, and 3 have no dependencies on each other.
-- Task 4 needs 2 and 3. Task 5 needs 1 and 3. Task 6 needs 5. Task 7 needs 4, 5, and 6. Task 8 needs 6. Task 13 needs 2.
-- Tasks 9 and 10 need 8 (Task 10 also 6). Task 11 needs 9. Task 12 needs 11. Task 14 goes last.
+- Task 4 needs 2 and 3. Task 5 needs 1 and 3. Task 6 needs 5. Task 8 needs 6. Task 7 needs 4 and 8. Task 13 needs 2.
+- Tasks 9 and 10 need 8. Task 11 needs 9. Task 12 needs 11. Task 14 goes last.
 
 ## After merge (the owner)
 
