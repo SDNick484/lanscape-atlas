@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from lanscape_atlas.collectors.base import Collector, CollectorError
+from lanscape_atlas.collectors.base import Collector, CollectorError, CollectResult
 from lanscape_atlas.config import CollectorSettings, Settings
 
 if TYPE_CHECKING:
@@ -57,17 +57,29 @@ def _nmap_light(settings: Settings, service: Service, cs: CollectorSettings) -> 
     return NmapLightCollector(reader, timeout_s=cs.timeout_s)
 
 
+def _hubitat(settings: Settings, service: Service, cs: CollectorSettings) -> Collector | None:
+    if settings.hubitat is None:
+        return None
+    from lanscape_atlas.collectors.hubitat import HubitatCollector
+
+    return HubitatCollector(settings.hubitat, timeout_s=cs.timeout_s)
+
+
 REGISTRY: dict[str, Builder] = {
     "asusrouter": _asusrouter,
     "arp": _arp,
     "mdns": _mdns,
     "ssdp": _ssdp,
     "nmap_light": _nmap_light,
+    "hubitat": _hubitat,
 }
 
 
 def build_collectors(settings: Settings, service: Service) -> list[Collector]:
-    """Instantiate enabled collectors in ``REGISTRY`` order (asusrouter needs ``[router]``)."""
+    """Instantiate enabled collectors in ``REGISTRY`` order.
+
+    ``asusrouter`` needs ``[router]`` and ``hubitat`` needs ``[hubitat]``.
+    """
     out: list[Collector] = []
     for name, builder in REGISTRY.items():
         cs = settings.collectors.get(name)
@@ -79,4 +91,11 @@ def build_collectors(settings: Settings, service: Service) -> list[Collector]:
     return out
 
 
-__all__ = ["REGISTRY", "Builder", "Collector", "CollectorError", "build_collectors"]
+__all__ = [
+    "REGISTRY",
+    "Builder",
+    "CollectResult",
+    "Collector",
+    "CollectorError",
+    "build_collectors",
+]
