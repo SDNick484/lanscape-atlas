@@ -580,3 +580,63 @@ def test_claim_refuses_merge_of_device_linked_to_scanner(svc, db, phone):
     with pytest.raises(ValueError, match=f"device {source} is linked to a Bluetooth scanner"):
         svc.claim_interface("user", rid, target)
     assert dump_state(db) == before
+
+
+# ----------------------------------------------- collector-set rooms (Phase 5 Task 6)
+
+
+def _collector_place(svc, db, device_id, place_id):
+    """Set ``place_id`` as the hubitat collector does, inside its own batch."""
+    with svc.lock:
+        db.execute("BEGIN IMMEDIATE")
+        batch_id = svc.begin_batch("collector:hubitat")
+        assert svc.record_collector_field(batch_id, device_id, "place_id", place_id, "hubitat")
+        db.commit()
+
+
+def test_claim_collector_room_yields_to_target_room(svc, db, phone):
+    """A source room only a collector set never blocks; the target keeps its own room."""
+    target, source, rid = phone
+    office = save_square_room(svc, "Room A")
+    kitchen = save_square_room(svc, "Room B")
+    svc.place_devices("user", [Placement(target, office, 0.3, 0.25)], based_on={})
+    _collector_place(svc, db, source, kitchen)
+    before = curated(db)
+    b = svc.claim_interface("user", rid, target)
+    assert device_ids(db) == [target]
+    assert _placement(db, target) == (office, 0.3, 0.25, 0)
+    assert _sources(db, target)["place_id"][0] == "user"
+    svc.undo("user", b)
+    assert curated(db) == before
+
+
+def test_claim_collector_room_yields_with_its_point(svc, db, phone):
+    """A point dragged in a collector-set room belongs to that room and yields with it."""
+    target, source, rid = phone
+    office = save_square_room(svc, "Room A")
+    kitchen = save_square_room(svc, "Room B")
+    svc.place_devices("user", [Placement(target, office, 0.3, 0.25)], based_on={})
+    _collector_place(svc, db, source, kitchen)
+    svc.place_devices(
+        "user", [Placement(source, kitchen, 0.2, 0.2)], based_on={source: svc_last(db, source)}
+    )
+    svc.claim_interface("user", rid, target)
+    assert _placement(db, target) == (office, 0.3, 0.25, 0)
+
+
+def test_claim_copies_collector_room_onto_unplaced_target(svc, db, phone):
+    target, source, rid = phone
+    kitchen = save_square_room(svc, "Room B")
+    _collector_place(svc, db, source, kitchen)
+    svc.claim_interface("user", rid, target)
+    assert _placement(db, target) == (kitchen, None, None, 0)
+    assert _sources(db, target)["place_id"][0] == "collector:hubitat"
+
+
+def test_claim_user_room_still_conflicts(svc, db, phone):
+    """Only a collector's room yields: a person's differing room still refuses."""
+    target, source, rid = phone
+    svc.set_place("user", target, "Room A")
+    svc.set_place("user", source, "Room B")
+    with pytest.raises(ValueError, match="place_id"):
+        svc.claim_interface("user", rid, target)

@@ -9,7 +9,9 @@ The interface's ``last_seen`` (and so presence) moves only for a node whose ``no
 exactly ``OK``. ``zwave_state`` keeps the latest values, ``zwave_sample`` their history, and
 ``zwave_ghost`` the nodes with no Hubitat device behind them. Device ``name`` and ``type`` go
 through ``Service.record_collector_field`` in one ``collector:hubitat`` batch per poll, so a
-value a person set is never overwritten. Nothing here writes ``pos_x``, ``pos_y`` or ``roaming``.
+value a person set is never overwritten. ``place_id`` goes the same way, from the owner's
+Hubitat room mapping, until a person touches the device's placement (``apply_placement``).
+Nothing here writes ``pos_x``, ``pos_y`` or ``roaming``.
 """
 
 from __future__ import annotations
@@ -117,7 +119,39 @@ def apply_poll(conn: sqlite3.Connection, service: Service, poll: HubitatPoll) ->
 def apply_placement(
     conn: sqlite3.Connection, service: Service, batch_id: int, poll: HubitatPoll
 ) -> None:
-    """Place collector-owned Z-Wave devices in their mapped room. Task 6; a no-op for now."""
+    """Place each collector-owned Z-Wave device in its Hubitat room's mapped place (spec §5.3).
+
+    Runs after this poll's state is written. Only devices with an interface in this poll
+    (``in_mesh = 1`` and ``missing_polls = 0``) move: a device missed once, or one that has
+    left the mesh, stays where it is. The target is ``hubitat_room.place_id`` for the
+    device's room in this poll, or None (unplaced) when the room has no mapping or the
+    device has no room. It is written as ``place_id`` through ``record_collector_field``,
+    with no point, and only while ``Service.collector_owns_placement``. A device that has a
+    point or is roaming is left alone too: nothing here writes ``pos_x``, ``pos_y`` or
+    ``roaming``, so moving it would strand its point in another room. When a device has
+    more than one interface in the poll (it should not), the newest interface decides.
+    """
+    hubitat_of = {address(device_id): device_id for device_id in _devices(poll)}
+    room_of: dict[int, int | None] = {}
+    for row in conn.execute(
+        "SELECT i.device_id, i.address FROM interface i"
+        " JOIN zwave_state s ON s.interface_id = i.id"
+        " WHERE i.kind = 'zwave' AND s.in_mesh = 1 AND s.missing_polls = 0 ORDER BY i.id"
+    ):
+        hubitat_id = hubitat_of.get(str(row["address"]))
+        if hubitat_id is not None:
+            room_of[int(row["device_id"])] = poll.room_of.get(hubitat_id)
+    place_of = {int(r[0]): r[1] for r in conn.execute("SELECT id, place_id FROM hubitat_room")}
+    for atlas_id, room in room_of.items():
+        if not service.collector_owns_placement(atlas_id):
+            continue
+        dev = conn.execute(
+            "SELECT pos_x, pos_y, roaming FROM device WHERE id = ?", (atlas_id,)
+        ).fetchone()
+        if dev["pos_x"] is not None or dev["pos_y"] is not None or dev["roaming"]:
+            continue
+        target = None if room is None else place_of.get(room)
+        service.record_collector_field(batch_id, atlas_id, "place_id", target, COLLECTOR)
 
 
 # ---------------------------------------------------------------------- rejection
