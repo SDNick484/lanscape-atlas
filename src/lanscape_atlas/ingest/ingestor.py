@@ -28,12 +28,14 @@ from typing import Any
 
 from lanscape_atlas.clock import Clock, iso, parse_iso
 from lanscape_atlas.events import EVENT_FIRST_SEEN, EVENT_OFFLINE, EVENT_ONLINE, Event, EventBus
+from lanscape_atlas.ingest import zwave
 from lanscape_atlas.ingest.naming import HINT_SOURCE, clean_name, is_junk_hostname, pick_name
 from lanscape_atlas.netutil import is_random_mac, normalize_mac, valid_ipv4
 from lanscape_atlas.observation import Observation, payload_digest
 from lanscape_atlas.oui import OuiDB
 from lanscape_atlas.service import Service
 from lanscape_atlas.store.db import write_transaction
+from lanscape_atlas.zwave.parse import HubitatPoll
 
 log = logging.getLogger(__name__)
 
@@ -167,6 +169,24 @@ class Ingestor:
             updated=len(run.touched - run.created),
             unattached=len(run.unattached),
             dropped=run.dropped,
+        )
+
+    def ingest_zwave(self, poll: HubitatPoll) -> IngestResult:
+        """Write one Hubitat poll (``zwave.apply_poll``) and refresh presence, in one transaction.
+
+        Raises ``zwave.PollRejected`` (a ``CollectorError``), with nothing written, when the
+        poll looks like a hub restarting. Events are published after the commit.
+        """
+        with write_transaction(self.conn, self.service.lock):
+            applied = zwave.apply_poll(self.conn, self.service, poll)
+            events = [*applied.events, *self._update_presence(None)]
+        for event in events:
+            self.events.publish(event)
+        return IngestResult(
+            created=len(applied.created),
+            updated=len(applied.updated - applied.created),
+            unattached=0,
+            dropped=0,
         )
 
     def refresh_presence(self, now: datetime | None = None) -> None:

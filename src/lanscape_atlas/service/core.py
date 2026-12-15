@@ -27,6 +27,9 @@ USER_FIELDS = frozenset(
     {"name", "type", "icon", "place_id", "pos_x", "pos_y", "owner", "notes", "trust", "scan_policy"}
 ) | {"notify_presence"}
 PROVENANCE_FIELDS = frozenset({"name", "type", "icon"})
+# Fields a collector may write through record_collector_field: the provenance fields, plus
+# place_id for the hubitat collector's room placement (Phase 5 spec section 5.3).
+COLLECTOR_FIELDS = PROVENANCE_FIELDS | {"place_id"}
 # Curated fields a claim carries from a merged-away source onto its target (Ruling 42).
 _MERGE_FIELDS = ("name", "type", "icon", "place_id", "owner", "notes", "pos_x", "pos_y")
 _POINT_FIELDS = ("pos_x", "pos_y")
@@ -370,14 +373,14 @@ class ServiceCore:
     def record_collector_field(
         self, batch_id: int, device_id: int, field: str, value: Any, collector: str
     ) -> bool:
-        """Write a collector-discovered ``name``/``type``/``icon`` into ``batch_id``.
+        """Write a collector-discovered ``name``/``type``/``icon``/``place_id`` into ``batch_id``.
 
         Returns True if it wrote; False if a user/claude owns the field or the
         value is unchanged. Does not open/commit a transaction or publish events:
         the caller (Ingestor) owns both and should hold ``self.lock``.
         """
-        if field not in PROVENANCE_FIELDS:
-            raise Invalid(f"collectors may only set {sorted(PROVENANCE_FIELDS)}, not {field!r}")
+        if field not in COLLECTOR_FIELDS:
+            raise Invalid(f"collectors may only set {sorted(COLLECTOR_FIELDS)}, not {field!r}")
         with self.lock:
             if not self.collector_may_set(device_id, field):
                 return False
