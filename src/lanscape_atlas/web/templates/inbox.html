@@ -24,9 +24,25 @@
     <span class="dot {{ 'online' if d.online else 'offline' }}"></span>
     <a class="name" href="{{ root }}/devices/{{ d.id }}">{{ d.name or "(unnamed)" }}</a>
     <span class="tag {{ d.trust }}">{{ d.trust }}</span>
+    {% if it.zwave %}
+    <span class="tag">Z-Wave</span>
+    {% if it.zwave.room %}<span class="muted">{{ it.zwave.room }}</span>{% endif %}
+    {% else %}
     <span class="muted mono">{{ d.ipv4 or "" }}</span>
     <span class="muted">{{ d.vendor or "" }}</span>
+    {% endif %}
   </header>
+  {% if it.zwave and it.zwave.replaces %}
+  <div class="replace-row">
+    <form class="inline replace" method="post" action="{{ root }}/interfaces/{{ it.zwave.interface_id }}/claim">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <span class="muted">This looks like a replacement:</span>
+      {% for old_id, old_name in it.zwave.replaces %}
+      <button type="submit" name="device_id" value="{{ old_id }}">Replaces {{ old_name }}</button>
+      {% endfor %}
+    </form>
+  </div>
+  {% endif %}
   <div class="quick">
     <form method="post" action="{{ root }}/inbox/{{ d.id }}/known">
       <input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Mark known</button>

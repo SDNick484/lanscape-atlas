@@ -69,6 +69,49 @@
 </div>
 <p class="muted">Counts since the last start. Dropped: the queue was full and the oldest waiting notification was discarded. Quiet hours: not sent because it fell inside <code>quiet_hours</code>.</p>
 {% endif %}
+{% if hubitat_rooms %}
+<h2>Hubitat rooms</h2>
+<p class="muted">Map each Hubitat room to a place once. Z-Wave devices start in their room's place on the next poll. Nothing is mapped until you press Map.</p>
+<div class="table-wrap">
+<table id="hubitat-rooms">
+  <thead><tr><th>Hubitat room</th><th>Mapped place</th><th>Map to</th></tr></thead>
+  <tbody>
+  {% for r in hubitat_rooms %}
+  {% set chosen = r.place_id if r.place_id is not none else r.suggested_place_id %}
+  <tr id="hubitat-room-{{ r.id }}">
+    <td>{{ r.name }}</td>
+    <td>{% if r.place_name %}{{ r.place_name }}{% else %}<span class="muted">not mapped</span>{% endif %}</td>
+    <td>
+      <form class="inline" method="post" action="{{ root }}/status/hubitat-rooms/{{ r.id }}/map">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label class="sr-only" for="hubitat-place-{{ r.id }}">Place for {{ r.name }}</label>
+        <select id="hubitat-place-{{ r.id }}" name="place_id">
+          <option value=""{% if chosen is none %} selected{% endif %}>(no place)</option>
+          {% for pid, pname in places %}<option value="{{ pid }}"{% if pid == chosen %} selected{% endif %}>{{ pname }}{% if r.place_id is none and pid == r.suggested_place_id %} (suggested){% endif %}</option>{% endfor %}
+        </select>
+        <button type="submit" class="secondary">Map</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+{% if ghosts %}
+<h2>Z-Wave ghosts</h2>
+<p class="muted">Nodes the Z-Wave mesh lists without a Hubitat device. Atlas cannot change the mesh: remove it in Hubitat's Z-Wave details page.</p>
+<div class="table-wrap">
+<table id="zwave-ghosts">
+  <thead><tr><th>Node</th><th>First seen</th></tr></thead>
+  <tbody>
+  {% for node_id, first_seen in ghosts %}
+  <tr id="ghost-{{ node_id }}"><td class="num">{{ node_id }}</td><td class="mono">{{ first_seen|ts }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
 {% if scanners %}
 <h2>Bluetooth scanners</h2>
 <div class="table-wrap">

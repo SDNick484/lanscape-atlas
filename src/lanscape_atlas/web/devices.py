@@ -15,6 +15,7 @@ import ipaddress
 import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Annotated, Any
 from urllib.parse import urlencode
 
@@ -22,11 +23,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
+from lanscape_atlas.clock import parse_iso
 from lanscape_atlas.collectors.nmap import ScanRefused
 from lanscape_atlas.errors import Invalid, NotFound
+from lanscape_atlas.ingest.zwave import OK_STATE
 from lanscape_atlas.service import Placement, Service, StaleWrite
 from lanscape_atlas.service import ble_queries as bq
 from lanscape_atlas.service import queries as q
+from lanscape_atlas.service import zwave_queries as zq
 from lanscape_atlas.web.ble_api import ago, where
 from lanscape_atlas.web.common import (
     ACTOR,
@@ -49,6 +53,13 @@ CHOICE_FIELDS = ("trust", "scan_policy")
 TRUST_CHOICES = ("new", "known", "unwanted")
 SCAN_POLICY_CHOICES = ("normal", "never")
 _STRIP_HOURS = 24
+# The Z-Wave panel's history window and its signal sparkline (an inline SVG, 240 by 48).
+ZWAVE_DAYS = 30
+SPARK_W = 240
+SPARK_H = 48
+SPARK_PAD = 3
+# The sparkline's signal axis runs from 0 dB at the top down to this, or lower if a sample is.
+SPARK_FLOOR_DB = -30
 # One page of the Devices list (rows).
 DEVICE_PAGE_SIZE = 200
 
@@ -338,6 +349,7 @@ class DevicePage:
     aps: dict[str, tuple[int, str | None]]
     roaming: bool = False
     ble: dict[str, Any] | None = None
+    zwave: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _device_page(
@@ -359,6 +371,8 @@ def _device_page(
             "aps": page.aps,
             "roaming": page.roaming,
             "ble": page.ble,
+            "zwave": page.zwave,
+            "weak_db": zq.WEAK_RSSI_DB,
             "values": values or current,
             "origs": origs or current,
             "trust_choices": TRUST_CHOICES,
@@ -376,7 +390,76 @@ def _load_view(svc: Service, device_id: int) -> DevicePage:
         aps = q.ap_device_names(svc.conn, (i.ap_node for i in view.interfaces))
         row = svc.conn.execute("SELECT roaming FROM device WHERE id = ?", (device_id,)).fetchone()
         ble = _ble_section(svc, device_id)
-    return DevicePage(view, aps, bool(row[0]), ble)
+        now = svc.clock()
+        zwave = [_zwave_panel(v, now) for v in zq.device_zwave(svc.conn, device_id, now=now)]
+    return DevicePage(view, aps, bool(row[0]), ble, zwave)
+
+
+def _state_label(v: zq.ZwaveInterfaceView) -> str:
+    """``In the mesh``, ``Failed (Hubitat: <raw state>)`` or ``Left the mesh on <date>``.
+
+    Hubitat's raw ``nodeState`` is shown as it came, so a value this code has never seen
+    (``INITIALIZING``) reads as itself and counts as not OK.
+    """
+    if not v.in_mesh:
+        return f"Left the mesh on {(v.left_at or '')[:10]}"
+    raw = v.state.get("node_state")
+    if raw == OK_STATE:
+        return "In the mesh"
+    return f"Failed (Hubitat: {raw or 'no state'})"
+
+
+def _route_text(v: zq.ZwaveInterfaceView) -> str:
+    """``Hub → Scene Controller → Bathroom Light → this``; ``No route`` with fewer than two ids."""
+    if len(v.route_names) < 2:
+        return "No route"
+    return zq.ROUTE_ARROW.join([*v.route_names[:-1], "this"])
+
+
+def _sparkline(samples: list[dict[str, Any]], now: datetime, days: int) -> dict[str, Any] | None:
+    """Signal over the window as SVG coordinates, or None with no signal reading in it.
+
+    Server-rendered so the page needs no script. Time runs left to right across ``days``
+    days ending at ``now``; 0 dB is the top and the weak mark (``WEAK_RSSI_DB``) is drawn as a
+    dashed line.
+    """
+    readings: list[tuple[str, int]] = [
+        (s["at"], int(s["rssi_db"])) for s in samples if s.get("rssi_db") is not None
+    ]
+    if not readings:
+        return None
+    start = now.timestamp() - days * 86400
+    span = days * 86400
+    floor: int = min(SPARK_FLOOR_DB, *(r for _, r in readings))
+    inner_h = SPARK_H - 2 * SPARK_PAD
+
+    def y_of(db: float) -> float:
+        return SPARK_PAD + (0 - db) / (0 - floor) * inner_h
+
+    points = []
+    for at, rssi in readings:
+        frac = (parse_iso(at).timestamp() - start) / span
+        points.append((round(min(max(frac, 0.0), 1.0) * SPARK_W, 1), round(y_of(rssi), 1)))
+    return {
+        "width": SPARK_W,
+        "height": SPARK_H,
+        "points": " ".join(f"{x},{y}" for x, y in points),
+        "last": points[-1],
+        "weak_y": round(y_of(zq.WEAK_RSSI_DB), 1),
+        "low": min(r for _, r in readings),
+        "high": max(r for _, r in readings),
+        "count": len(readings),
+    }
+
+
+def _zwave_panel(v: zq.ZwaveInterfaceView, now: datetime) -> dict[str, Any]:
+    return {
+        "v": v,
+        "state_label": _state_label(v),
+        "ok": v.in_mesh and v.state.get("node_state") == OK_STATE,
+        "route": _route_text(v),
+        "spark": _sparkline(v.samples, now, ZWAVE_DAYS),
+    }
 
 
 def _ble_section(svc: Service, device_id: int) -> dict[str, Any] | None:
