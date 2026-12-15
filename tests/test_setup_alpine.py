@@ -42,6 +42,7 @@ HA_TOKEN = 'eyJ-ha"long\\lived$token #2'  # quote, backslash, dollar, hash
 HA_ENV = {"HA_URL": "http://192.0.2.10:8123", "HA_TOKEN": HA_TOKEN}
 NOTIFY_URL = "http://192.0.2.10:8123/api/webhook/atlas-new-device-0123456789abcdef"
 NOTIFY_SECRET = 'n0tify"secret\\$#'  # quote, backslash, dollar, hash
+HUBITAT_URL = "http://192.0.2.20"
 
 BASE_ENV = {
     "REPO_URL": "git@github.com:example/lanscape-atlas.git",
@@ -314,6 +315,51 @@ def test_setup_env_example_documents_notify() -> None:
         assert re.search(rf"^#?\s*{key}=", text, re.M), key
 
 
+@pytest.mark.parametrize("shell", SHELLS)
+def test_render_with_hubitat(shell: list[str], tmp_path: Path) -> None:
+    proc, out = render(shell, tmp_path, {**BASE_ENV, "HUBITAT_URL": HUBITAT_URL})
+    assert proc.returncode == 0, proc.stderr
+    cfg = tomllib.loads(out.read_text(encoding="utf-8"))
+    assert cfg["hubitat"] == {"url": HUBITAT_URL}  # retention_days keeps the app's default
+    assert cfg["bluetooth"]["retention_days"] == 14  # the rest of the example is intact
+    settings = load_settings(out, env={})
+    assert settings.hubitat is not None
+    assert settings.hubitat.url == HUBITAT_URL and settings.hubitat.retention_days == 30
+    assert settings.collectors["hubitat"].enabled  # [hubitat] switches the collector on
+
+
+@pytest.mark.parametrize(
+    ("given", "written"),
+    [
+        ("http://192.0.2.20/", "http://192.0.2.20"),  # trailing slash dropped, as the app does
+        ("https://hub.example.com:8443", "https://hub.example.com:8443"),
+        ("http://[2001:db8::20]:80", "http://[2001:db8::20]:80"),
+    ],
+)
+def test_render_hubitat_url_forms(given: str, written: str, tmp_path: Path) -> None:
+    proc, out = render(["sh"], tmp_path, {**BASE_ENV, "HUBITAT_URL": given})
+    assert proc.returncode == 0, proc.stderr
+    assert tomllib.loads(out.read_text())["hubitat"] == {"url": written}
+    settings = load_settings(out, env={})
+    assert settings.hubitat is not None and settings.hubitat.url == written
+
+
+def test_render_without_hubitat_leaves_it_off(tmp_path: Path) -> None:
+    proc, out = render(["sh"], tmp_path, BASE_ENV)
+    assert proc.returncode == 0, proc.stderr
+    assert "hubitat" not in tomllib.loads(out.read_text())
+    settings = load_settings(out, env={})
+    assert settings.hubitat is None
+    assert not settings.collectors["hubitat"].enabled
+
+
+def test_setup_env_example_documents_hubitat() -> None:
+    text = (ROOT / "deploy" / "setup.env.example").read_text()
+    assert re.search(r"^# HUBITAT_URL=http://192\.0\.2\.20$", text, re.M)
+    block = text[: text.index("# HUBITAT_URL=")].rsplit("\n\n", 1)[-1]
+    assert "security" in block.lower() and "off" in block.lower()
+
+
 def test_setup_env_example_documents_home_assistant() -> None:
     text = (ROOT / "deploy" / "setup.env.example").read_text()
     for key in ("HA_URL", "HA_TOKEN", "HA_VERIFY_TLS"):
@@ -360,12 +406,28 @@ def test_setup_env_example_documents_home_assistant() -> None:
         ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_QUIET_HOURS": "24:00-07:00"}, "NOTIFY_QUIET_HOURS"),
         ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_QUIET_HOURS": "07:00-07:00"}, "NOTIFY_QUIET_HOURS"),
         ({"NOTIFY_URL": NOTIFY_URL, "NOTIFY_SECRET": "sécret"}, "NOTIFY_SECRET"),
+        ({"HUBITAT_URL": "192.0.2.20"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "ftp://192.0.2.20"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http:///apps"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://user:pw@192.0.2.20"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://user@192.0.2.20"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://192.0.2.20/apps/api"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://192.0.2.20?access_token=x"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://192.0.2.20/?x=1"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://192.0.2.20#frag"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://192.0.2.20 :8080"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://192.0.2.20:80x"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://192.0.2.20:99999"}, "HUBITAT_URL"),
+        ({"HUBITAT_URL": "http://:8080"}, "HUBITAT_URL"),
     ],
 )
 def test_env_validation_rejects(change: dict[str, str], needle: str, tmp_path: Path) -> None:
     proc, out = render(["sh"], tmp_path, {**BASE_ENV, **change})
     assert proc.returncode != 0
     assert needle in proc.stderr
+    if "NOT_A_KEY" not in change:  # a key the script does not know is not a validation of it
+        assert "unknown key" not in proc.stderr
     assert not out.exists()
 
 
@@ -714,6 +776,25 @@ def test_legacy_config_with_hand_added_notify_stops(tmp_path: Path) -> None:
     proc = write_conf(["sh"], tmp_path, env, conf)
     assert proc.returncode == 0, proc.stderr
     assert tomllib.loads(conf.read_text())["notify"]["secret"] == HAND_SECRET
+
+
+def test_legacy_config_with_hand_added_hubitat_stops(tmp_path: Path) -> None:
+    conf = conf_path(tmp_path)
+    assert write_conf(["sh"], tmp_path, BASE_ENV, conf).returncode == 0
+    hand = f'\n[hubitat]\nurl = "{HUBITAT_URL}"\n'
+    conf.write_text(strip_checksum(conf.read_text()) + hand)
+    edited = conf.read_bytes()
+    proc = write_conf(["sh"], tmp_path, BASE_ENV, conf)  # HUBITAT_URL empty
+    assert proc.returncode != 0
+    assert "config.toml was edited by hand" in proc.stderr
+    assert listed(proc.stderr, "hubitat.url", "HUBITAT_URL"), proc.stderr
+    assert conf.read_bytes() == edited
+    assert os.listdir(conf.parent) == ["config.toml"]
+
+    # The same setting moved into setup.env replaces the hand edit.
+    proc = write_conf(["sh"], tmp_path, {**BASE_ENV, "HUBITAT_URL": HUBITAT_URL}, conf)
+    assert proc.returncode == 0, proc.stderr
+    assert tomllib.loads(conf.read_text())["hubitat"] == {"url": HUBITAT_URL}
 
 
 def test_legacy_check_through_render_hook(tmp_path: Path) -> None:

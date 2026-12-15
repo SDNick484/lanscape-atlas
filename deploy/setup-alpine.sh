@@ -215,6 +215,7 @@ NOTIFY_SECRET=""
 NOTIFY_EVENTS=""
 NOTIFY_RANDOM_MACS=""
 NOTIFY_QUIET_HOURS=""
+HUBITAT_URL=""
 UPDATE_OUI_WEEKLY="true"
 
 # ------------------------------------------------------------------ output
@@ -508,6 +509,7 @@ load_env() {
 		NOTIFY_EVENTS) NOTIFY_EVENTS=$val ;;
 		NOTIFY_RANDOM_MACS) NOTIFY_RANDOM_MACS=$val ;;
 		NOTIFY_QUIET_HOURS) NOTIFY_QUIET_HOURS=$val ;;
+		HUBITAT_URL) HUBITAT_URL=$val ;;
 		UPDATE_OUI_WEEKLY) UPDATE_OUI_WEEKLY=$val ;;
 		*) problem "$ENV_FILE:$n: unknown key '$key'" ;;
 		esac
@@ -651,6 +653,25 @@ validate_env() {
 	elif [ -n "$NOTIFY_KIND$NOTIFY_SECRET$NOTIFY_EVENTS$NOTIFY_RANDOM_MACS$NOTIFY_QUIET_HOURS" ]; then
 		problem "NOTIFY_URL is required when another NOTIFY_ key is set"
 	fi
+	# The same rules as check_hubitat_url in lanscape_atlas.config: only the hub's address.
+	# The port's range and the host's presence are checked where config.toml is rendered.
+	if [ -n "$HUBITAT_URL" ]; then
+		case $HUBITAT_URL in
+		http://* | https://*) ;;
+		*) problem "HUBITAT_URL must start with http:// or https://" ;;
+		esac
+		case $HUBITAT_URL in
+		*[[:space:]]*) problem "HUBITAT_URL must not contain whitespace" ;;
+		esac
+		hub_rest=${HUBITAT_URL#*://}
+		while [ "${hub_rest%/}" != "$hub_rest" ]; do hub_rest=${hub_rest%/}; done
+		case $hub_rest in
+		'') problem "HUBITAT_URL has no host" ;;
+		*@*) problem "HUBITAT_URL must not contain a user or password" ;;
+		*\?* | *\#*) problem "HUBITAT_URL must be only the hub's address (no query or fragment)" ;;
+		*/*) problem "HUBITAT_URL must be only the hub's address, such as http://192.0.2.20 (no path)" ;;
+		esac
+	fi
 	case $UPDATE_OUI_WEEKLY in
 	true | false) ;;
 	*) problem "UPDATE_OUI_WEEKLY must be true or false" ;;
@@ -710,7 +731,7 @@ render_config() {
 		CFG_BLE_MIN_RSSI=$BLE_CANDIDATE_MIN_RSSI \
 		CFG_NOTIFY_URL=$NOTIFY_URL CFG_NOTIFY_KIND=$NOTIFY_KIND CFG_NOTIFY_SECRET=$NOTIFY_SECRET \
 		CFG_NOTIFY_EVENTS=$NOTIFY_EVENTS CFG_NOTIFY_RANDOM_MACS=$NOTIFY_RANDOM_MACS \
-		CFG_NOTIFY_QUIET_HOURS=$NOTIFY_QUIET_HOURS \
+		CFG_NOTIFY_QUIET_HOURS=$NOTIFY_QUIET_HOURS CFG_HUBITAT_URL=$HUBITAT_URL \
 		CFG_DATA_DIR=$DATA_DIR CFG_OWNER=${4:-} python3 -I - <<'PY'
 import grp
 import hashlib
@@ -750,6 +771,7 @@ SETUP_ENV_KEYS = {
     "notify.events": "NOTIFY_EVENTS",
     "notify.random_macs": "NOTIFY_RANDOM_MACS",
     "notify.quiet_hours": "NOTIFY_QUIET_HOURS",
+    "hubitat.url": "HUBITAT_URL",
 }
 written = set()  # dotted keys set_key wrote in this run
 
@@ -889,6 +911,38 @@ if notify_on:
         want_notify["quiet_hours"] = env["CFG_NOTIFY_QUIET_HOURS"]
         set_key("notify", "quiet_hours", lit(env["CFG_NOTIFY_QUIET_HOURS"]), commented=True)
 
+# [hubitat] is commented out in the example as well. A URL switches the collector on in the
+# app, so nothing else is written. The same checks as lanscape_atlas.config.check_hubitat_url
+# (this process cannot import it), after the same trailing-slash strip load_settings does.
+h_url = env["CFG_HUBITAT_URL"].strip().rstrip("/")
+want_hubitat = None
+if h_url:
+    try:
+        parts = urlsplit(h_url)
+        _ = parts.port
+    except ValueError:
+        sys.exit("HUBITAT_URL is not a valid URL")
+    if parts.scheme not in ("http", "https"):
+        sys.exit("HUBITAT_URL must start with http:// or https://")
+    if not parts.hostname:
+        sys.exit("HUBITAT_URL has no host")
+    if parts.username is not None or parts.password is not None:
+        sys.exit("HUBITAT_URL must not contain a user or password")
+    if parts.path or parts.query or parts.fragment or "?" in h_url or "#" in h_url:
+        sys.exit(
+            "HUBITAT_URL must be only the hub's address, such as http://192.0.2.20 "
+            "(no path, query, or fragment)"
+        )
+    header = re.compile(r"^#\s*\[hubitat\]\s*$")
+    for i, line in enumerate(lines):
+        if header.match(line):
+            lines[i] = "[hubitat]"
+            break
+    else:
+        sys.exit("config.example.toml has no '# [hubitat]'; update deploy/setup-alpine.sh")
+    want_hubitat = {"url": h_url}
+    set_key("hubitat", "url", lit(h_url), commented=True)
+
 unlisted = written - SETUP_ENV_KEYS.keys() - {"data_dir"}
 if unlisted:
     sys.exit(f"SETUP_ENV_KEYS lacks {sorted(unlisted)}; update deploy/setup-alpine.sh")
@@ -931,6 +985,8 @@ if min_rssi is not None and cfg["bluetooth"]["candidate_min_rssi"] != min_rssi:
     sys.exit("rendered config.toml does not round-trip: bluetooth.candidate_min_rssi")
 if cfg.get("notify") != want_notify:
     sys.exit("rendered config.toml does not round-trip: notify")
+if cfg.get("hubitat") != want_hubitat:
+    sys.exit("rendered config.toml does not round-trip: hubitat")
 
 
 def flat(table, prefix=""):
