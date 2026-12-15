@@ -2,6 +2,13 @@
 {% block title %}Topology{% endblock %}
 {% block content %}
 <div id="topology" class="topology" data-root="{{ root }}" data-csrf="{{ csrf }}">
+  {%- if zwave %}
+  <div class="topo-tabs" role="tablist" aria-label="Topology view">
+    <button type="button" id="topo-tab-network" class="topo-tab" role="tab" aria-selected="true" aria-controls="topo-network">Network</button>
+    <button type="button" id="topo-tab-zwave" class="topo-tab" role="tab" aria-selected="false" aria-controls="topo-zwave" tabindex="-1">Z-Wave</button>
+  </div>
+  {%- endif %}
+  <div id="topo-network"{% if zwave %} role="tabpanel" aria-labelledby="topo-tab-network"{% endif %}>
   <details id="topo-howto" class="topo-howto" open>
     <summary>How to use this map</summary>
     <ul>
@@ -64,6 +71,43 @@
       <a id="topo-panel-link" href="#">Open device page</a>
     </aside>
   </div>
+  </div>
+  {%- if zwave %}
+  <div id="topo-zwave" role="tabpanel" aria-labelledby="topo-tab-zwave" hidden>
+    <p class="muted topo-zw-help">
+      Hubitat's view of the Z-Wave mesh: each line is a hop that at least one device routes through,
+      and thicker lines carry more routes. Amber dashed lines are weak hops. Red nodes are ghosts that
+      Hubitat lists with no device behind them. Click a node to light up its route and every device
+      that routes through it. The layout is automatic and never saved.
+    </p>
+    <div class="topo-toolbar" role="toolbar" aria-label="Z-Wave mesh tools">
+      <button type="button" id="zw-fit" class="secondary">Fit</button>
+      <button type="button" id="zw-zoom-out" class="secondary" aria-label="Zoom out" title="Zoom out (-)">&minus;</button>
+      <button type="button" id="zw-zoom-in" class="secondary" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      <span class="topo-legend muted" aria-label="Legend">
+        <span class="leg-group"><span class="sw zw-ok"></span>healthy hop</span>
+        <span class="leg-group"><span class="sw zw-weak"></span>weak hop</span>
+        <span class="leg-group"><span class="sw zw-ghost"></span>ghost</span>
+      </span>
+    </div>
+    <p id="zw-status" class="topo-status" role="status" aria-live="polite"></p>
+    <div class="topo-body">
+      <div id="cy-zwave" class="topo-canvas" tabindex="0" aria-label="Z-Wave mesh graph"></div>
+      <div id="zw-tip" class="topo-tip" role="tooltip" hidden></div>
+      <aside id="zw-panel" class="card topo-panel" hidden>
+        <h2 id="zw-panel-name"></h2>
+        <dl>
+          <dt>Node</dt><dd id="zw-panel-node"></dd>
+          <dt>State</dt><dd id="zw-panel-state"></dd>
+          <dt>Signal</dt><dd id="zw-panel-signal"></dd>
+          <dt>Relays</dt><dd id="zw-panel-relays"></dd>
+          <dt>Carries</dt><dd id="zw-panel-carries"></dd>
+        </dl>
+        <a id="zw-panel-link" href="#" hidden>Open device page</a>
+      </aside>
+    </div>
+  </div>
+  {%- endif %}
 </div>
 <script src="{{ root }}/static/cytoscape.min.js" defer></script>
 <script src="{{ root }}/static/atlas-common.js" defer></script>

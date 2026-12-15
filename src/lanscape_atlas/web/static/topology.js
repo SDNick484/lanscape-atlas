@@ -21,6 +21,12 @@
  * Shift-click on a result) adds it to the selection instead, so "Connect selected" is
  * reachable from the keyboard.
  *
+ * Z-Wave tab (only when the page has #topo-zwave, i.e. [hubitat] is configured): a second,
+ * independent cytoscape instance (window.atlasZwaveCy) for the Hubitat mesh, read from
+ * GET {root}/topology/zwave/data. It lays itself out (breadthfirst from the hub), never
+ * writes a position (no POST /topology/layout) and shares no element with the network
+ * graph, which does not list Z-Wave-only devices.
+ *
  * Everything from the server is untrusted: the DOM is built with textContent
  * only (graph labels are drawn on the canvas by Cytoscape, never as HTML).
  * The Cytoscape instance is exposed as window.atlasCy for debugging and tests.
@@ -509,21 +515,22 @@
   }
 
   // Zoom about the centre of the view, clamped to the zoom limits. A no-op at a limit.
-  function zoomBy(factor) {
-    if (!cy) { return; }
-    var next = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * factor));
-    if (next === cy.zoom()) { return; }
-    cy.zoom({ level: next, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+  function zoomBy(factor, inst) {
+    var g = inst || cy;
+    if (!g) { return; }
+    var next = Math.min(g.maxZoom(), Math.max(g.minZoom(), g.zoom() * factor));
+    if (next === g.zoom()) { return; }
+    g.zoom({ level: next, renderedPosition: { x: g.width() / 2, y: g.height() / 2 } });
   }
 
-  function onZoomKey(ev) {
+  function onZoomKey(ev, inst) {
     if (ev.ctrlKey || ev.metaKey || ev.altKey) { return; }
     if (ev.key === "+" || ev.key === "=") {
       ev.preventDefault();
-      zoomBy(ZOOM_STEP);
+      zoomBy(ZOOM_STEP, inst);
     } else if (ev.key === "-" || ev.key === "_") {
       ev.preventDefault();
-      zoomBy(1 / ZOOM_STEP);
+      zoomBy(1 / ZOOM_STEP, inst);
     }
   }
 
@@ -717,6 +724,343 @@
 
   document.addEventListener("atlas:topology", refreshLive);
 
+  // ------------------------------------------------------------ Z-Wave tab
+
+  var zwHost = document.getElementById("topo-zwave");
+  var zcy = null;          // the mesh graph, created the first time the tab is shown
+  var zwSignature = "";    // the JSON last drawn, to skip a redraw when nothing changed
+  var zwLoading = false;
+  var zwAgain = false;     // an update arrived while a fetch was running
+
+  function zwStatus(text, isError) {
+    var el = document.getElementById("zw-status");
+    el.textContent = text || "";
+    el.classList.toggle("error-text", !!isError);
+  }
+
+  // Hubitat shows node ids in hex; Atlas shows decimal and keeps the hex for the tooltip.
+  function zwHex(nodeId) {
+    var h = nodeId.toString(16).toUpperCase();
+    return "0x" + (h.length < 2 ? "0" + h : h);
+  }
+
+  function zwLabel(n) {
+    var name = typeof n.name === "string" && n.name.trim() ? n.name.trim() : "Node " + n.node_id;
+    if (n.state === "ghost") { return name + "\nno Hubitat device"; }
+    var text = name === "Node " + n.node_id ? name : name + " (" + n.node_id + ")";
+    if (n.relays > 0) { text += "\nrelays " + n.relays; }
+    return text;
+  }
+
+  function zwNodeElement(n) {
+    var state = n.state === "hub" || n.state === "ok" || n.state === "ghost" ? n.state : "failed";
+    var classes = [state];
+    if (n.relays > 0) { classes.push("relay"); }
+    return {
+      group: "nodes",
+      data: {
+        id: n.key,
+        label: zwLabel(n),
+        name: typeof n.name === "string" ? n.name : "",
+        nodeId: n.node_id,
+        deviceId: isId(n.device_id) ? n.device_id : null,
+        state: state,
+        rawState: typeof n.raw_state === "string" ? n.raw_state : "",
+        rssi: typeof n.rssi_db === "number" ? n.rssi_db : null,
+        per: typeof n.per === "number" ? n.per : null,
+        relays: n.relays > 0 ? n.relays : 0
+      },
+      classes: classes.join(" ")
+    };
+  }
+
+  function zwElements(mesh) {
+    var keys = {};
+    var els = [];
+    (mesh.nodes || []).forEach(function (n) {
+      if (!n || typeof n.key !== "string" || keys[n.key] || !isFinite(n.node_id)) { return; }
+      keys[n.key] = true;
+      els.push(zwNodeElement(n));
+    });
+    var hops = (mesh.hops || []).filter(function (h) {
+      return h && keys[h.a] && keys[h.b] && h.a !== h.b && h.count > 0;
+    });
+    var top = hops.reduce(function (m, h) { return Math.max(m, h.count); }, 1);
+    hops.forEach(function (h) {
+      // 1.5 px for a hop one device uses, up to 7 px for the busiest.
+      var width = top > 1 ? 1.5 + 5.5 * (h.count - 1) / (top - 1) : 2.5;
+      els.push({
+        group: "edges",
+        data: { id: h.a + ">" + h.b, source: h.a, target: h.b, count: h.count, width: width, weak: h.weak === true },
+        classes: h.weak === true ? "weak dashed" : ""
+      });
+    });
+    return els;
+  }
+
+  function zwStyle() {
+    var c = {
+      text: cssVar("--text", "#1d1d1f"),
+      bg: cssVar("--bg", "#f7f7f5"),
+      muted: cssVar("--muted", "#6b6b70"),
+      accent: cssVar("--accent", "#2f6fdf"),
+      online: cssVar("--online", "#2ea043"),
+      offline: cssVar("--offline", "#a0a0a6"),
+      danger: cssVar("--danger", "#cf222e"),
+      dangerBg: cssVar("--danger-bg", "#ffebe9"),
+      wired: cssVar("--edge-wired", "#6b6b70"),
+      weak: cssVar("--edge-wifi", "#b5711d"),
+      node: cssVar("--node", "#e8eefb")
+    };
+    return [
+      {
+        selector: "node",
+        style: {
+          "label": "data(label)",
+          "width": 24,
+          "height": 24,
+          "background-color": c.node,
+          "border-width": 2,
+          "border-color": c.online,
+          "color": c.text,
+          "font-size": 10,
+          "text-valign": "bottom",
+          "text-margin-y": 4,
+          "text-outline-color": c.bg,
+          "text-outline-width": 2,
+          "text-wrap": "wrap",
+          "text-max-width": "110px"
+        }
+      },
+      { selector: "node.hub", style: { "shape": "diamond", "width": 38, "height": 38 } },
+      { selector: "node.relay", style: { "shape": "hexagon", "width": 32, "height": 32 } },
+      { selector: "node.failed", style: { "opacity": 0.6, "border-color": c.offline, "border-style": "dashed" } },
+      {
+        selector: "node.ghost",
+        style: {
+          "background-color": c.dangerBg,
+          "border-color": c.danger,
+          "color": c.danger,
+          "border-style": "dashed"
+        }
+      },
+      {
+        selector: "edge",
+        style: {
+          "width": "data(width)",
+          "curve-style": "bezier",
+          "line-color": c.wired,
+          "target-arrow-color": c.wired,
+          "target-arrow-shape": "triangle",
+          "arrow-scale": 0.8,
+          "line-style": "solid"
+        }
+      },
+      {
+        selector: "edge.weak",
+        style: {
+          "line-color": c.weak,
+          "target-arrow-color": c.weak,
+          "line-style": "dashed",
+          "line-dash-pattern": [6, 4]
+        }
+      },
+      { selector: ".dim", style: { "opacity": 0.15 } },
+      { selector: "node.route", style: { "border-color": c.accent, "border-width": 3 } },
+      { selector: "node.dep", style: { "border-color": c.accent, "border-width": 3, "border-style": "solid" } },
+      { selector: "edge.hl", style: { "line-color": c.accent, "target-arrow-color": c.accent } },
+      { selector: "node:selected", style: { "border-color": c.accent, "border-width": 5, "opacity": 1 } }
+    ];
+  }
+
+  // Selecting a node lights up what it depends on (the hops back to the hub) and everything
+  // that routes through it. The mesh JSON has hops, not each device's own route, so these are
+  // the nodes reachable backwards and forwards along the hops: exact for a mesh where each
+  // node is reached one way, and a superset when two routes reach a node by different paths.
+  function zwHighlight() {
+    zcy.elements().removeClass("hl dim route dep");
+    var sel = zcy.nodes(":selected");
+    if (sel.empty()) {
+      zwHidePanel();
+      return;
+    }
+    var node = sel[0];
+    var route = node.predecessors();
+    var deps = node.successors();
+    var on = node.union(route).union(deps);
+    zcy.elements().not(on).addClass("dim");
+    on.addClass("hl");
+    route.nodes().addClass("route");
+    deps.nodes().addClass("dep");
+    zwShowPanel(node, deps.nodes());
+  }
+
+  function zwShowPanel(node, deps) {
+    var d = node.data();
+    document.getElementById("zw-panel-name").textContent = d.name || "Node " + d.nodeId;
+    document.getElementById("zw-panel-node").textContent = d.nodeId + " (" + zwHex(d.nodeId) + ")";
+    var state = d.state === "hub" ? "hub" : d.state === "ghost" ? "no Hubitat device"
+      : d.state === "ok" ? "OK" : d.rawState || "not OK";
+    document.getElementById("zw-panel-state").textContent = state;
+    var signal = [];
+    if (d.rssi !== null) { signal.push(d.rssi + " dB"); }
+    if (d.per !== null && d.per > 0) { signal.push(d.per + " packet errors"); }
+    document.getElementById("zw-panel-signal").textContent = signal.length ? signal.join(", ") : "unknown";
+    document.getElementById("zw-panel-relays").textContent = d.relays > 0 ? "relays " + d.relays : "none";
+    var n = deps.length;
+    document.getElementById("zw-panel-carries").textContent =
+      n === 0 ? "nothing" : n + (n === 1 ? " node" : " nodes");
+    var link = document.getElementById("zw-panel-link");
+    if (d.deviceId !== null) {
+      link.setAttribute("href", ROOT + "/devices/" + encodeURIComponent(String(d.deviceId)));
+      link.hidden = false;
+    } else {
+      link.hidden = true;
+    }
+    document.getElementById("zw-panel").hidden = false;
+  }
+
+  function zwHidePanel() { document.getElementById("zw-panel").hidden = true; }
+
+  // A tooltip beside the pointer: the decimal node id with Hubitat's hex, and the state.
+  function zwShowTip(ev) {
+    var tip = document.getElementById("zw-tip");
+    var d = ev.target.data();
+    var lines = ["Node " + d.nodeId + " (Hubitat hex " + zwHex(d.nodeId) + ")"];
+    if (d.state === "ghost") { lines.push("no Hubitat device"); }
+    else if (d.state === "failed") { lines.push("state: " + (d.rawState || "not OK")); }
+    tip.textContent = lines.join(", ");
+    var p = ev.renderedPosition;
+    tip.style.left = Math.round(p.x + 14) + "px";
+    tip.style.top = Math.round(p.y + 14) + "px";
+    tip.hidden = false;
+  }
+
+  function zwHideTip() { document.getElementById("zw-tip").hidden = true; }
+
+  function zwLayout() {
+    var hub = zcy.getElementById("hub");
+    zcy.layout({
+      name: "breadthfirst",
+      roots: hub.nonempty() ? hub : undefined,
+      directed: true,
+      spacingFactor: 1.25,
+      avoidOverlap: true,
+      animate: false,
+      fit: false
+    }).run();
+  }
+
+  // Draw the mesh: build the graph the first time, then replace its elements only when the
+  // data changed (a poll that changes nothing leaves the picture and the selection alone).
+  function zwApply(mesh) {
+    var signature = JSON.stringify(mesh);
+    if (zcy && signature === zwSignature) { return; }
+    zwSignature = signature;
+    var els = zwElements(mesh);
+    var first = zcy === null;
+    var picked = first ? null : zcy.nodes(":selected");
+    var keep = picked && picked.nonempty() ? picked[0].id() : "";
+    if (first) {
+      zcy = window.cytoscape({
+        container: document.getElementById("cy-zwave"),
+        elements: els,
+        style: zwStyle(),
+        layout: { name: "preset" },
+        boxSelectionEnabled: false,
+        wheelSensitivity: 0.3,
+        minZoom: 0.1,
+        maxZoom: 4
+      });
+      window.atlasZwaveCy = zcy;
+      zcy.on("select unselect", "node", zwHighlight);
+      zcy.on("tap", function (ev) { if (ev.target === zcy) { zcy.elements().unselect(); } });
+      zcy.on("mouseover", "node", zwShowTip);
+      zcy.on("mouseout", "node", zwHideTip);
+      zcy.on("drag pan zoom", zwHideTip);
+      var mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+      if (mq && mq.addEventListener) {
+        mq.addEventListener("change", function () { zcy.style(zwStyle()); });
+      }
+    } else {
+      zcy.batch(function () {
+        zcy.elements().remove();
+        zcy.add(els);
+      });
+    }
+    zwLayout();
+    if (first) { zcy.fit(undefined, 30); }
+    if (keep) {
+      var again = zcy.getElementById(keep);
+      if (again.nonempty()) { again.select(); }
+    }
+    zwHighlight();
+    var nodes = zcy.nodes();
+    var ghosts = nodes.filter(".ghost").length;
+    var weak = zcy.edges(".weak").length;
+    var left = (mesh.left || []).length;
+    zwStatus(
+      (nodes.length - 1 - ghosts) + " devices, " + zcy.edges().length + " hops, " + weak + " weak, " +
+      ghosts + (ghosts === 1 ? " ghost" : " ghosts") +
+      (left ? ", " + left + (left === 1 ? " device has" : " devices have") + " left the mesh" : "") + "."
+    );
+  }
+
+  function refreshZwave() {
+    if (zwLoading) {
+      zwAgain = true;
+      return;
+    }
+    zwLoading = true;
+    zwAgain = false;
+    request("GET", "/topology/zwave/data").then(zwApply).catch(function (err) {
+      zwStatus("Could not load the Z-Wave mesh: " + err.message, true);
+    }).then(function () {
+      zwLoading = false;
+      if (zwAgain) { refreshZwave(); }
+    });
+  }
+
+  function showTab(name) {
+    var zwave = name === "zwave";
+    document.getElementById("topo-network").hidden = zwave;
+    zwHost.hidden = !zwave;
+    [["network", !zwave], ["zwave", zwave]].forEach(function (t) {
+      var tab = document.getElementById("topo-tab-" + t[0]);
+      tab.setAttribute("aria-selected", t[1] ? "true" : "false");
+      tab.tabIndex = t[1] ? 0 : -1;
+    });
+    // A graph drawn while its tab was hidden has no size: measure it again once shown.
+    if (zwave) {
+      refreshZwave();
+      if (zcy) { zcy.resize(); }
+    } else if (cy) {
+      cy.resize();
+    }
+  }
+
+  function initZwave() {
+    var tabs = [document.getElementById("topo-tab-network"), document.getElementById("topo-tab-zwave")];
+    tabs.forEach(function (tab, i) {
+      tab.addEventListener("click", function () { showTab(i === 1 ? "zwave" : "network"); });
+      tab.addEventListener("keydown", function (ev) {
+        if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") { return; }
+        ev.preventDefault();
+        var other = tabs[1 - i];
+        other.focus();
+        showTab(i === 0 ? "zwave" : "network");
+      });
+    });
+    document.getElementById("zw-fit").addEventListener("click", function () {
+      if (zcy) { zcy.fit(undefined, 30); }
+    });
+    document.getElementById("zw-zoom-in").addEventListener("click", function () { zoomBy(ZOOM_STEP, zcy); });
+    document.getElementById("zw-zoom-out").addEventListener("click", function () { zoomBy(1 / ZOOM_STEP, zcy); });
+    document.getElementById("cy-zwave").addEventListener("keydown", function (ev) { onZoomKey(ev, zcy); });
+    // The same event the network graph listens to: bring a drawn mesh up to date.
+    document.addEventListener("atlas:topology", function () { if (zcy) { refreshZwave(); } });
+  }
+
   // --------------------------------------------------------------- init
 
   function init(graph) {
@@ -776,10 +1120,11 @@
   });
   document.getElementById("topo-zoom-in").addEventListener("click", function () { zoomBy(ZOOM_STEP); });
   document.getElementById("topo-zoom-out").addEventListener("click", function () { zoomBy(1 / ZOOM_STEP); });
-  document.getElementById("cy").addEventListener("keydown", onZoomKey);
+  document.getElementById("cy").addEventListener("keydown", function (ev) { onZoomKey(ev, cy); });
   document.getElementById("topo-add").addEventListener("submit", onAdd);
   initHowTo();
   initSearch();
+  if (zwHost) { initZwave(); }
   window.addEventListener("beforeunload", function () {
     if (saveTimer !== null) {
       clearTimeout(saveTimer);
