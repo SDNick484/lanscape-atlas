@@ -52,6 +52,7 @@ from lanscape_atlas.web.topology import (
     topology_graph,
 )
 from lanscape_atlas.web.topology import add_link as draw_link
+from lanscape_atlas.web.zwave_api import mesh_payload
 
 ACTOR = "claude"
 MAX_LIMIT = 200
@@ -87,6 +88,7 @@ TOOL_NAMES = (
     "save_room",
     "rename_room",
     "get_collector_status",
+    "get_zwave_mesh",
 )
 
 INSTRUCTIONS = (
@@ -107,6 +109,8 @@ INSTRUCTIONS = (
     "and add_placeholder adds a device for hardware that cannot be scanned, such as an "
     "unmanaged switch. save_room draws or redraws a room polygon and rename_room renames one "
     "(devices keep their room). get_collector_status says whether each collector is healthy. "
+    "get_zwave_mesh shows the Z-Wave mesh: Z-Wave is read from Hubitat, and Atlas cannot change "
+    "the mesh. "
     "Every write returns a batch_id for undo."
 )
 
@@ -209,6 +213,7 @@ def build_mcp(
     bluetooth: BluetoothGetter | None = None,
     *,
     candidate_min_rssi: int = -80,
+    hub_host: str | None = None,
 ) -> MCPServer[Any]:
     """An ``MCPServer`` exposing the inventory through exactly the tools in ``TOOL_NAMES``.
 
@@ -217,6 +222,7 @@ def build_mcp(
     ``bluetooth()`` returns the ``BluetoothRuntime`` or ``None`` (no Home Assistant).
     ``candidate_min_rssi`` is ``[bluetooth] candidate_min_rssi``: weaker candidates are
     listed by ``ble_candidates`` only with ``include_weak``.
+    ``hub_host`` is the host of ``[hubitat] url``, used to link the hub to its device.
     """
     # MCPServer() calls logging.basicConfig(level=INFO) on the root logger; logging
     # setup belongs to the application, so undo that side effect.
@@ -697,5 +703,22 @@ def build_mcp(
         and next_run_at. Empty before any collector has run."""
         with service.lock:
             return queries.collector_status(service.conn)
+
+    @tool(
+        title="Get the Z-Wave mesh",
+        annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
+    )
+    def get_zwave_mesh() -> dict[str, Any]:
+        """The Z-Wave mesh, read from Hubitat: nodes (key, node_id, device_id, name, state
+        "hub", "ok", "failed" or "ghost", raw_state as Hubitat reports it, rssi_db, per,
+        place_id, relays: how many routes pass through the node), hops (a, b, count of routes
+        using the link, weak) with a nearer the hub, hub_device_id (the device the hub address
+        belongs to, or null), ghosts (nodes Hubitat lists with no device: node_id, first_seen)
+        and left (devices that dropped out of the mesh: device_id, name). Atlas cannot change
+        the mesh; fix problems in Hubitat. Without Z-Wave data it is only the hub node."""
+        with service.lock:
+            return mesh_payload(
+                service.conn, hub_host=hub_host, window_min=service.ip_match_window_min
+            )
 
     return mcp

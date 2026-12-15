@@ -67,6 +67,8 @@ from lanscape_atlas.web.events_stream import router as events_router
 from lanscape_atlas.web.floorplan_api import STALE_MESSAGE, STALE_SHAPES_MESSAGE
 from lanscape_atlas.web.floorplan_api import router as floorplan_router
 from lanscape_atlas.web.health import router as health_router
+from lanscape_atlas.web.zwave_api import hub_host
+from lanscape_atlas.web.zwave_api import router as zwave_router
 
 log = logging.getLogger(__name__)
 
@@ -655,6 +657,7 @@ def create_app(
         scanner,
         lambda: app.state.bluetooth,
         candidate_min_rssi=settings.bluetooth.candidate_min_rssi,
+        hub_host=hub_host(settings),
     )
     app.state.mcp = mcp_server
     # Both spellings are served directly: a POST redirect is not reliably followed.
@@ -666,6 +669,7 @@ def create_app(
     app.include_router(api_router)
     app.include_router(floorplan_router)
     app.include_router(ble_router)
+    app.include_router(zwave_router)
     app.include_router(floorplan.router)
     app.include_router(find.router)
     app.include_router(events_router)
