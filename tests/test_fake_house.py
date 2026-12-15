@@ -13,8 +13,12 @@ from lanscape_atlas.netutil import is_random_mac
 from lanscape_atlas.observation import Observation
 from lanscape_atlas.service import Service
 from lanscape_atlas.service import queries as q
+from lanscape_atlas.service import zwave_queries as zq
+from lanscape_atlas.zwave.parse import HubitatPoll, parse_details, parse_rooms
 
-FIXTURE = Path(__file__).parent / "fixtures" / "fake_house.json"
+FIXTURES = Path(__file__).parent / "fixtures"
+FIXTURE = FIXTURES / "fake_house.json"
+HUB_IP = "192.0.2.20"  # the Hubitat hub's lease in the fake house
 
 
 def _observations() -> list[Observation]:
@@ -65,3 +69,34 @@ def test_ingest_file_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ca
     monkeypatch.setenv("LANSCAPE_DATA_DIR", str(tmp_path))
     assert main(["ingest-file", str(tmp_path / "nope.json")]) == 1
     assert "nope.json" in capsys.readouterr().err
+
+
+def test_fake_house_with_zwave(ing: Ingestor, svc: Service, db, clock) -> None:  # type: ignore[no-untyped-def]
+    """The Hubitat fixtures join the seeded house: ten Z-Wave devices, routes, rooms, a ghost."""
+    assert ing.ingest(_observations()).dropped == 0
+    before = len(q.list_devices(db))
+
+    details = json.loads((FIXTURES / "hubitat_zwave_details.json").read_text())
+    rooms, room_of, driver_of = parse_rooms(
+        json.loads((FIXTURES / "hubitat_rooms.json").read_text())
+    )
+    ing.ingest_zwave(HubitatPoll(clock(), tuple(parse_details(details)), rooms, room_of, driver_of))
+
+    zwave_devices = [
+        dict(r)
+        for r in db.execute(
+            "SELECT d.id, d.name FROM device d JOIN interface i ON i.device_id = d.id"
+            " WHERE i.kind = 'zwave' ORDER BY i.address"
+        )
+    ]
+    assert len(zwave_devices) == 10
+    assert {d["name"] for d in zwave_devices} == {f"Light {n}" for n in range(1, 11)}
+    assert len(q.list_devices(db)) == before + 10  # none merged into a network device
+
+    mesh = zq.zwave_mesh(db, hub_host=HUB_IP, window_min=60)
+    kinds = [n.state for n in mesh.nodes]
+    assert kinds.count("hub") == 1 and kinds.count("ghost") == 1
+    assert len([n for n in mesh.nodes if n.device_id is not None]) == 10 + 1  # plus the hub's
+    assert mesh.hub_device_id is not None  # the hub is linked to the device leasing HUB_IP
+    assert any(h.weak for h in mesh.hops)
+    assert {r.name for r in zq.hubitat_rooms(db)} == {"Room A", "Room B", "Room C", "Room D"}

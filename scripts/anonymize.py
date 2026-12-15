@@ -3,6 +3,7 @@
 
 Usage:
     python scripts/anonymize.py --seed S [--names FILE] [--ble] in_file > out_file
+    python scripts/anonymize.py --seed S [--names FILE] --hubitat DETAILS ROOMS --out-dir DIR
 
 Reads ``in_file`` and writes the rewritten text to stdout. Exits 1 with a message on
 stderr if the capture has more distinct addresses than the documentation ranges hold.
@@ -52,6 +53,27 @@ JSON lines are not accepted. The output is the same list, pretty-printed. Rewrit
   Other manufacturer payloads and ``service_data`` values are copied as they are, apart from
   MACs in them: review them by hand.
 
+Hubitat captures (``--hubitat``)
+--------------------------------
+``--hubitat DETAILS_FILE ROOMS_FILE --out-dir DIR`` reads the two payloads the Hubitat
+collector fetches (``GET /hub/zwaveDetails/json`` and ``GET /hub2/roomsList``, each one JSON
+object) and writes ``hubitat_zwave_details.json`` and ``hubitat_rooms.json`` into ``DIR``
+(created if missing), pretty-printed. Rewritten:
+
+* Device names (``deviceName``, ``zwDevices[*].name``/``label``/``displayName``, and the
+  ``DEV-<id>`` entries of the room tree) become ``Light N``, one name per Hubitat device in
+  both payloads, whichever field carried it.
+* Hubitat device ids are renumbered from 101 in order of first sight, in every place that
+  carries one (``deviceId``, ``zwDevices[*].id``, ``DEV-<id>`` keys, ``children[].data.id``),
+  so the two payloads still agree. Details are read before rooms.
+* Room names become ``Room A``, ``Room B``, ... (``Room AA`` after ``Room Z``). Room ids are
+  kept: they are not device ids.
+* Every other string goes through ``--names`` and the MAC and IPv4 rewriting above.
+* Kept as they are: node ids, ``deviceNetworkId``, routes, signal values (``lwrRssi``,
+  ``per``, ``neighbors``), state, timestamps, and driver types (``data.type``). Review those,
+  and any key the hub added that this script does not know, by hand before you commit the
+  output.
+
 The mapping is deterministic per ``Anonymizer`` instance and never written to disk, so keep
 the real input out of the repository. Run ``scripts/check_leaks.py`` on the output.
 """
@@ -59,6 +81,7 @@ the real input out of the repository. Run ``scripts/check_leaks.py`` on the outp
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import ipaddress
 import json
@@ -116,6 +139,10 @@ class Anonymizer:
         self._net = 0
         self._hosts: dict[str, str] = {}
         self._names: list[str] = []
+        # Hubitat: device id (or, for a device with no id, its lower-cased name) to the new
+        # id, and room key to "Room A".
+        self._hub_ids: dict[int | str, int] = {}
+        self._hub_rooms: dict[str, str] = {}
         for name in names or []:
             self.hostname(name)
             self._names.append(name.strip())
@@ -337,6 +364,164 @@ class Anonymizer:
         text = _MAC_RE.sub(self._sub_mac, text)
         return _IPV4_RE.sub(self._sub_ip, text)
 
+    # -------------------------------------------------------------- Hubitat
+    def transform_hubitat(
+        self, details: dict[str, Any], rooms: dict[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Rewrite a Hubitat capture (the Z-Wave details and the rooms list): names, ids, and
+        any MAC or IPv4 address; see the module docstring. The inputs are not changed."""
+        out_details = self._hub_details(copy.deepcopy(details))
+        out_rooms = self._hub_rooms_tree(copy.deepcopy(rooms))
+        if not isinstance(out_details, dict) or not isinstance(out_rooms, dict):
+            raise ValueError("a Hubitat payload must be a JSON object")
+        return out_details, out_rooms
+
+    def _hub_id(self, real: Any) -> Any:
+        """The renumbered Hubitat device id (101, 102, ...); anything but an int is kept."""
+        if not isinstance(real, int) or isinstance(real, bool):
+            return real
+        return self._hub_slot(real)
+
+    def _hub_slot(self, key: int | str) -> int:
+        if key not in self._hub_ids:
+            self._hub_ids[key] = 101 + len(self._hub_ids)
+        return self._hub_ids[key]
+
+    def _hub_device_name(self, device_id: Any, name: Any) -> Any:
+        """``Light N`` for the device, or for a name that has no device id behind it."""
+        if not isinstance(name, str) or not name:
+            return name
+        if isinstance(device_id, int) and not isinstance(device_id, bool):
+            return f"Light {self._hub_slot(device_id) - 100}"
+        return f"Light {self._hub_slot(name.strip().lower()) - 100}"
+
+    def _hub_room_name(self, key: Any, name: Any) -> Any:
+        if not isinstance(name, str) or not name:
+            return name
+        ident = str(key if key is not None else name.strip().lower())
+        if ident not in self._hub_rooms:
+            n, letters = len(self._hub_rooms), ""
+            while True:
+                letters = chr(ord("A") + n % 26) + letters
+                n = n // 26 - 1
+                if n < 0:
+                    break
+            self._hub_rooms[ident] = f"Room {letters}"
+        return self._hub_rooms[ident]
+
+    def _hub_text(self, value: Any) -> Any:
+        """Every string the structure walk did not recognize: names, MACs, and IPv4."""
+        if isinstance(value, str):
+            return self.transform_text(value)
+        if isinstance(value, list):
+            return [self._hub_text(v) for v in value]
+        if isinstance(value, dict):
+            return {self._hub_text(k): self._hub_text(v) for k, v in value.items()}
+        return value
+
+    def _hub_details(self, details: Any) -> Any:
+        if not isinstance(details, dict):
+            return details
+        out: dict[str, Any] = {}
+        for key, value in details.items():
+            if key == "nodes" and isinstance(value, list):
+                out[key] = [self._hub_node(n) for n in value]
+            elif key == "zwDevices" and isinstance(value, dict):
+                out[key] = {
+                    self._hub_text(k): self._hub_zw_device(v) if isinstance(v, dict) else v
+                    for k, v in value.items()
+                }
+            else:
+                out[key] = self._hub_text(value)
+        return out
+
+    def _hub_node(self, node: Any) -> Any:
+        if not isinstance(node, dict):
+            return self._hub_text(node)
+        device_id = node.get("deviceId")
+        out: dict[str, Any] = {}
+        for key, value in node.items():
+            if key == "deviceId":
+                out[key] = self._hub_id(value)
+            elif key == "deviceName":
+                out[key] = self._hub_device_name(device_id, value)
+            else:
+                out[key] = self._hub_text(value)
+        return out
+
+    def _hub_zw_device(self, dev: dict[str, Any]) -> dict[str, Any]:
+        device_id = dev.get("id")
+        out: dict[str, Any] = {}
+        for key, value in dev.items():
+            if key == "id":
+                out[key] = self._hub_id(value)
+            elif key in ("name", "label", "displayName"):
+                out[key] = self._hub_device_name(device_id, value)
+            else:
+                out[key] = self._hub_text(value)
+        return out
+
+    def _hub_rooms_tree(self, node: Any) -> Any:
+        if isinstance(node, list):
+            return [self._hub_rooms_tree(v) for v in node]
+        if not isinstance(node, dict):
+            return self._hub_text(node)
+        key = node.get("key")
+        kind = str(key).split("-", 1)[0] if isinstance(key, str) and "-" in key else ""
+        out: dict[str, Any] = {}
+        for k, v in node.items():
+            if k == "key" and kind == "DEV" and isinstance(v, str):
+                raw = v.split("-", 1)[1]
+                out[k] = f"DEV-{self._hub_id(int(raw))}" if raw.isdigit() else self._hub_text(v)
+            elif k == "data" and isinstance(v, dict) and kind in ("DEV", "ROOM"):
+                out[k] = self._hub_data(kind, key, v)
+            else:
+                out[k] = self._hub_rooms_tree(v)
+        return out
+
+    def _hub_data(self, kind: str, key: str, data: dict[str, Any]) -> dict[str, Any]:
+        raw = key.split("-", 1)[1]
+        device_id = data.get("id", int(raw) if raw.isdigit() else None)
+        out: dict[str, Any] = {}
+        for k, v in data.items():
+            if k == "name" and kind == "DEV":
+                out[k] = self._hub_device_name(device_id, v)
+            elif k == "name":
+                out[k] = self._hub_room_name(key, v)
+            elif k == "id" and kind == "DEV":
+                out[k] = self._hub_id(v)
+            else:
+                out[k] = self._hub_text(v)
+        return out
+
+
+def _read_object(path: Path) -> dict[str, Any]:
+    data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: a Hubitat payload must be a JSON object")
+    return data
+
+
+def _hubitat(args: argparse.Namespace, names: list[str]) -> int:
+    details_file, rooms_file = args.hubitat
+    try:
+        details, rooms = _read_object(details_file), _read_object(rooms_file)
+        out_details, out_rooms = Anonymizer(args.seed, names).transform_hubitat(details, rooms)
+    except ValueError as exc:  # includes json.JSONDecodeError
+        print(f"anonymize: {exc}", file=sys.stderr)
+        return 1
+    outputs = (
+        (args.out_dir / "hubitat_zwave_details.json", out_details),
+        (args.out_dir / "hubitat_rooms.json", out_rooms),
+    )
+    if any(path.resolve() in (details_file.resolve(), rooms_file.resolve()) for path, _ in outputs):
+        print("anonymize: --out-dir would overwrite a capture file", file=sys.stderr)
+        return 1
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    for path, payload in outputs:
+        path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return 0
+
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Rewrite a capture into documentation-range values.")
@@ -347,12 +532,26 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="in_file is a JSON list of Home Assistant Bluetooth advert dicts",
     )
-    ap.add_argument("in_file", type=Path)
+    ap.add_argument(
+        "--hubitat",
+        nargs=2,
+        metavar=("DETAILS_FILE", "ROOMS_FILE"),
+        type=Path,
+        help="rewrite the two Hubitat payloads (zwaveDetails and roomsList); needs --out-dir",
+    )
+    ap.add_argument("--out-dir", type=Path, help="where --hubitat writes its two files")
+    ap.add_argument("in_file", type=Path, nargs="?")
     args = ap.parse_args(argv)
+    if (args.hubitat is None) != (args.out_dir is None):
+        ap.error("--hubitat and --out-dir go together")
+    if (args.hubitat is None) == (args.in_file is None):
+        ap.error("give either in_file or --hubitat DETAILS_FILE ROOMS_FILE")
     try:
         names: list[str] = []
         if args.names is not None:
             names = [ln.strip() for ln in args.names.read_text().splitlines() if ln.strip()]
+        if args.hubitat is not None:
+            return _hubitat(args, names)
         text = args.in_file.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         print(f"anonymize: {exc}", file=sys.stderr)

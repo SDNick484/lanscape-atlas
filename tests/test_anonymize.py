@@ -384,3 +384,251 @@ def test_uuid_tokens_rewritten_dashless_and_in_keys() -> None:
     text = json.dumps(out).lower()
     assert real_dashless not in text and custom_service not in text
     assert find_leaks(json.dumps(out), "cap.json", set()) == []
+
+
+# ----------------------------------------------------------- Hubitat captures (Phase 5)
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def _capture() -> tuple[dict[str, Any], dict[str, Any]]:
+    """A capture with real-looking names and ids, shaped like the pinned Hubitat payloads."""
+    details: dict[str, Any] = {
+        "enabled": True,
+        "zwaveVersion": "7.18.8",
+        "nodes": [
+            {
+                "nodeId": 4,
+                "deviceId": 4711,
+                "deviceName": "Kitchen Sink Light",
+                "route": "01 -> 12 -> 04 100kbps",
+                "lwrRssi": "-14dB",
+                "per": 2,
+                "neighbors": 5,
+                "nodeState": "OK",
+            },
+            {
+                "nodeId": 12,
+                "deviceId": 902,
+                "deviceName": "Hall Repeater",
+                "route": "01 -> 12 100kbps",
+                "lwrRssi": "-9dB",
+                "per": 0,
+                "neighbors": 7,
+                "nodeState": "OK",
+            },
+            {"nodeId": 30, "deviceId": None, "deviceName": None, "nodeState": "FAILED"},
+        ],
+        "zwDevices": {
+            "4": {
+                "id": 4711,
+                "name": "Kitchen Sink Light",
+                "label": "Sink Light",
+                "displayName": "Sink Light",
+                "deviceNetworkId": "04",
+            },
+            "12": {
+                "id": 902,
+                "name": "Hall Repeater",
+                "label": "Hall Repeater",
+                "displayName": "Hall Repeater",
+                "deviceNetworkId": "0C",
+            },
+        },
+    }
+    rooms: dict[str, Any] = {
+        "roomNodes": [
+            {
+                "key": "ROOM-77",
+                "data": {"id": 77, "name": "Master Bedroom"},
+                "children": [
+                    {
+                        "key": "DEV-4711",
+                        "data": {"id": 4711, "name": "Sink Light", "type": "Zooz Zen77 S2 Dimmer"},
+                    },
+                    {
+                        "key": "DEV-5000",
+                        "data": {"id": 5000, "name": "Porch Camera", "type": "Virtual Switch"},
+                    },
+                ],
+            },
+            {
+                "key": "ROOM-78",
+                "data": {"id": 78, "name": "Basement"},
+                "children": [
+                    {
+                        "key": "DEV-902",
+                        "data": {"id": 902, "name": "Hall Repeater", "type": "Zooz ZEN04"},
+                    }
+                ],
+            },
+        ]
+    }
+    return details, rooms
+
+
+REAL_WORDS = ("Kitchen", "Sink", "Hall", "Master", "Bedroom", "Basement", "Porch", "Camera")
+
+
+def test_transform_hubitat_renames_and_renumbers_consistently() -> None:
+    details, rooms = _capture()
+    out_d, out_r = Anonymizer("s").transform_hubitat(details, rooms)
+
+    # Device ids run from 101 in order of first sight, the same in both payloads.
+    nodes = out_d["nodes"]
+    assert [n["deviceId"] for n in nodes] == [101, 102, None]
+    assert out_d["zwDevices"]["4"]["id"] == 101 and out_d["zwDevices"]["12"]["id"] == 102
+    flat = [
+        (c["key"], c["data"]["id"], c["data"]["name"])
+        for room in out_r["roomNodes"]
+        for c in room["children"]
+    ]
+    assert flat == [
+        ("DEV-101", 101, "Light 1"),
+        ("DEV-103", 103, "Light 3"),  # in no Z-Wave poll: numbered after the polled devices
+        ("DEV-102", 102, "Light 2"),
+    ]
+
+    # A device has one name everywhere, whichever field carried it.
+    assert nodes[0]["deviceName"] == "Light 1"
+    assert nodes[1]["deviceName"] == "Light 2"
+    zw = out_d["zwDevices"]["4"]
+    assert {zw["name"], zw["label"], zw["displayName"]} == {"Light 1"}
+    assert nodes[2]["deviceName"] is None  # a ghost has no name to rewrite
+
+    # Rooms get letters; room ids are not device ids and stay.
+    assert [r["data"]["name"] for r in out_r["roomNodes"]] == ["Room A", "Room B"]
+    assert [r["key"] for r in out_r["roomNodes"]] == ["ROOM-77", "ROOM-78"]
+    assert [r["data"]["id"] for r in out_r["roomNodes"]] == [77, 78]
+
+    text = json.dumps([out_d, out_r])
+    for word in REAL_WORDS:
+        assert word not in text
+    for old in ("4711", "902", "5000"):
+        assert old not in text
+    # The input was not edited in place.
+    assert details["nodes"][0]["deviceId"] == 4711
+
+
+def test_transform_hubitat_keeps_routes_and_signal() -> None:
+    details, rooms = _capture()
+    out_d, out_r = Anonymizer("s").transform_hubitat(details, rooms)
+    for before, after in zip(details["nodes"], out_d["nodes"], strict=True):
+        for key in ("nodeId", "route", "lwrRssi", "per", "neighbors", "nodeState"):
+            assert after.get(key) == before.get(key)
+    assert out_d["zwDevices"]["12"]["deviceNetworkId"] == "0C"
+    assert out_d["zwaveVersion"] == "7.18.8"
+    assert out_r["roomNodes"][0]["children"][0]["data"]["type"] == "Zooz Zen77 S2 Dimmer"
+
+    # The pinned fixtures are already anonymous: renaming them changes only the names and ids.
+    pinned_d = json.loads((FIXTURES / "hubitat_zwave_details.json").read_text())
+    pinned_r = json.loads((FIXTURES / "hubitat_rooms.json").read_text())
+    new_d, _ = Anonymizer("s").transform_hubitat(pinned_d, pinned_r)
+    assert [n["route"] for n in new_d["nodes"]] == [n["route"] for n in pinned_d["nodes"]]
+    assert [n["nodeId"] for n in new_d["nodes"]] == [n["nodeId"] for n in pinned_d["nodes"]]
+    assert sorted(n["deviceId"] for n in new_d["nodes"] if n["deviceId"]) == list(range(101, 111))
+
+
+def test_transform_hubitat_output_passes_check_leaks() -> None:
+    details, rooms = _capture()
+    lan, other = ip(192, 168, 1, 50), ip(10, 0, 0, 7)  # built, so this file holds no real address
+    details["nodes"][0]["deviceName"] = f"Lamp at {lan} {mac(*UNI)}"
+    details["hubIp"] = other
+    out_d, out_r = Anonymizer("s", names=["myhub"]).transform_hubitat(details, rooms)
+    text = json.dumps([out_d, out_r], indent=2)
+    assert find_leaks(text, "hubitat.json", set()) == []
+    assert lan not in text and other not in text and mac(*UNI) not in text
+
+
+def test_transform_hubitat_more_than_26_rooms() -> None:
+    rooms = {
+        "roomNodes": [
+            {"key": f"ROOM-{i}", "data": {"id": i, "name": f"Real {i}"}, "children": []}
+            for i in range(1, 30)
+        ]
+    }
+    _, out = Anonymizer("s").transform_hubitat({"nodes": [], "zwDevices": {}}, rooms)
+    names = [r["data"]["name"] for r in out["roomNodes"]]
+    assert names[:3] == ["Room A", "Room B", "Room C"]
+    assert names[25:28] == ["Room Z", "Room AA", "Room AB"]
+    assert len(set(names)) == 29
+
+
+def test_hubitat_cli_writes_both_files(tmp_path: Path) -> None:
+    details, rooms = _capture()
+    d_in, r_in = tmp_path / "details.json", tmp_path / "rooms.json"
+    d_in.write_text(json.dumps(details))
+    r_in.write_text(json.dumps(rooms))
+    out_dir = tmp_path / "out"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--seed",
+            "x",
+            "--hubitat",
+            str(d_in),
+            str(r_in),
+            "--out-dir",
+            str(out_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr
+    new_d = json.loads((out_dir / "hubitat_zwave_details.json").read_text())
+    new_r = json.loads((out_dir / "hubitat_rooms.json").read_text())
+    assert new_d["nodes"][0]["deviceName"] == "Light 1"
+    assert new_r["roomNodes"][0]["data"]["name"] == "Room A"
+    for p in out_dir.iterdir():
+        assert find_leaks(p.read_text(), p.name, set()) == []
+    # The real input is untouched, and the switch needs both files and an output folder.
+    assert json.loads(d_in.read_text()) == details
+    for argv in (["--hubitat", str(d_in), str(r_in)], ["--out-dir", str(out_dir)]):
+        res = subprocess.run(
+            [sys.executable, str(SCRIPT), "--seed", "x", *argv],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode != 0
+
+
+def test_hubitat_cli_rejects_payloads_of_the_wrong_shape(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text("[1, 2]")
+    good = tmp_path / "good.json"
+    good.write_text("{}")
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--seed",
+            "x",
+            "--hubitat",
+            str(bad),
+            str(good),
+            "--out-dir",
+            str(tmp_path / "o"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1 and "object" in res.stderr
+
+
+def test_hubitat_cli_never_overwrites_a_capture(tmp_path: Path) -> None:
+    d_in, r_in = tmp_path / "hubitat_zwave_details.json", tmp_path / "other.json"
+    d_in.write_text("{}")
+    r_in.write_text("{}")
+    res = subprocess.run(
+        [sys.executable, str(SCRIPT), "--seed", "x", "--hubitat", str(d_in), str(r_in)]
+        + ["--out-dir", str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 1 and "overwrite" in res.stderr
+    assert d_in.read_text() == "{}"

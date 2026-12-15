@@ -103,3 +103,31 @@ Everything on `main` so far, by build phase.
   failed with "NSE: failed to initialize the script engine", and only the log said so.
 - Internal errors are logged and answered with a generic 500 instead of a 404 or 422 that
   echoed an internal key.
+
+### Phase 5: Z-Wave through Hubitat
+
+- Z-Wave devices and their mesh routes, read from a Hubitat hub's local web server (read-only,
+  no login): `[hubitat]` in `config.toml`, and `HUBITAT_URL` in `setup.env` for the installer.
+  Hub login security must be off, and the hub's IP address (not a host name) lets the mesh link
+  the hub node to the device that holds that lease.
+- Each Z-Wave device is a device with a `hubitat:<id>` interface, with name and type from
+  Hubitat (yours win), signal and route history kept `retention_days` (30), and ghost nodes
+  listed on Status. Z-Wave devices never expire on their own.
+- Inbox shows new Z-Wave devices with a Z-Wave tag and the Hubitat room, and a
+  **Replaces <old name>** button swaps a new device onto the one that left the mesh, keeping its
+  name, place, notes, and alert setting, with one Undo.
+- Status maps each Hubitat room to a place; mapped rooms place their devices until you
+  place them yourself.
+- Topology gets a Network | Z-Wave tab pair, the device page a Z-Wave panel (route, signal,
+  relays, 30-day sparkline, route changes), and the floor plan a Z-Wave layer toggle.
+- `GET /api/v1/zwave/mesh`, `GET /api/v1/devices/{id}/zwave`, `GET /api/v1/hubitat/rooms`,
+  `PUT /api/v1/hubitat/rooms/{id}/place`, and the MCP tool `get_zwave_mesh`.
+- A failed or rejected poll (an empty or partial node list, or `enabled` or `healthy` false)
+  writes nothing and freezes presence for Z-Wave-only devices, so a hub reboot sends no
+  offline alerts. A device leaves the mesh after two successful polls without it.
+- New Z-Wave devices send the usual `new_device` notice; the first poll is a baseline and
+  announces nothing.
+- `scripts/anonymize.py --hubitat DETAILS ROOMS --out-dir DIR` turns a real Hubitat capture
+  into fixtures: device names to `Light N`, room names to `Room A`, ids renumbered from 101.
+- Documentation: a Z-Wave (Hubitat) section in the README, a release-mode note for changing
+  settings, and the `[hubitat]` configuration table.

@@ -63,6 +63,10 @@ ranges, not a real network.
 - **Notifications** to a webhook or an ntfy topic when a never-seen device joins, and
   optionally when chosen devices go offline or come back. See
   [Notifications](#notifications).
+- **Z-Wave through Hubitat** (Phase 5): the Z-Wave devices a Hubitat hub knows, with
+  each one's route, signal, and history, the mesh as a graph and on the floor plan, and a
+  one-click swap when you replace a dead switch. Read-only. See
+  [Z-Wave (Hubitat)](#z-wave-hubitat).
 - **Live updates**: open pages refresh when something changes instead of waiting for a
   poll. See [Live updates](#live-updates).
 
@@ -245,6 +249,11 @@ and data directory, renders `config.toml` from `setup.env` (and restarts the ser
 that file changed), and installs log rotation and the weekly `update-oui` job, which runs the
 release. Keep using it for settings: edit `setup.env` and run it again.
 
+A dashboard deploy from ha-deploy ships code only and does not read `setup.env`. To change a
+setting under release mode (for example `HUBITAT_URL` for [Z-Wave](#z-wave-hubitat), or a
+`NOTIFY_*` key), edit `/etc/lanscape-atlas/setup.env` and run `setup-alpine.sh` as root. It
+renders `config.toml` and restarts the service only when that file changed.
+
 After adoption, `/opt/lanscape-atlas/src`, `venv`, and `.deployed-commit` are no longer used
 and can be removed. A hand-made `update-oui` line in `/etc/crontabs/root` (the manual install)
 still names `venv/bin/lanscape-atlas`: replace it with
@@ -325,6 +334,14 @@ table to turn them off.
 | `quiet_hours` | none | Local `"HH:MM-HH:MM"` window in which nothing is sent |
 | `timeout_s` | `10` | Seconds per delivery attempt (above 0, at most 120) |
 
+`[hubitat]` turns on [Z-Wave](#z-wave-hubitat); leave `url` empty or remove the table to
+turn it off. There is no secret: the hub's pages are read without a login.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | none | The hub's address and nothing else: `http://` or `https://`, a host, an optional port. No user, path, query, or fragment. Use the hub's IP address, e.g. `http://192.0.2.20` |
+| `retention_days` | `30` | Days of Z-Wave signal and route history kept, pruned nightly (at least 1) |
+
 Each collector has its own table, `[collectors.<name>]`, with `enabled`,
 `timeout_s`, and either `interval_s` or (for `nmap_light`) a `cron` expression.
 
@@ -335,6 +352,7 @@ Each collector has its own table, `[collectors.<name>]`, with `enabled`,
 | `mdns` | flushed every 60 s |
 | `ssdp` | every 600 s |
 | `nmap_light` | cron `17 3 * * *` (nightly) |
+| `hubitat` | every 120 s, 15 s timeout; on when `[hubitat]` is set |
 
 The router allows one admin session at a time, so polling it often can log you out of its
 web UI. That is why `deploy/setup-alpine.sh` renders `interval_s = 300` for `asusrouter`
@@ -350,8 +368,9 @@ one stops startup before any collector runs.
 
 Online and offline follow the newest sighting of any of a device's interfaces. With the
 defaults a device goes offline 10 minutes after its last sighting (30 for phones, tablets,
-and laptops). Only `arp` and `asusrouter` count when deriving the grace, because they see
-every device by MAC address; `mdns` and `ssdp` only add sightings, and a collector on a
+and laptops). Only `arp`, `asusrouter`, and `hubitat` count when deriving the grace: the first two see
+every network device by MAC address, and `hubitat` is the only source of Z-Wave sightings (a slow
+`hubitat` interval lengthens the grace for every device). `mdns` and `ssdp` only add sightings, and a collector on a
 `cron` schedule is ignored. So `arp` at `interval_s = 1200` gives a 40 minute grace and a
 120 minute one for phones, instead of every device flapping offline between scans. Set
 `presence_grace_min` and `mobile_presence_grace_min` (whole minutes, at least 1) to use your own values.
@@ -377,7 +396,7 @@ The `[home_assistant]` and `[bluetooth]` tables are described with the Find page
 Secrets can come from the environment instead of the file, and the environment wins:
 `LANSCAPE_ROUTER_PASSWORD` (`[router] password`), `LANSCAPE_API_TOKEN` (`api_token`),
 `LANSCAPE_HA_TOKEN` (`[home_assistant] token`) and `LANSCAPE_NOTIFY_SECRET` (`[notify]
-secret`). `LANSCAPE_DATA_DIR` moves the data directory, and `LANSCAPE_FORWARDED_ALLOW_IPS`
+secret`). `[hubitat]` has no secret. `LANSCAPE_DATA_DIR` moves the data directory, and `LANSCAPE_FORWARDED_ALLOW_IPS`
 sets which proxies may send forwarded headers (see [Commands](#commands)). The scripted
 install keeps the secrets in `/etc/lanscape-atlas/setup.env` and writes them into
 `config.toml` (mode 0600).
@@ -544,6 +563,8 @@ error, redacted) and the log, `/var/log/lanscape-atlas.log` on the Alpine instal
 | `rc-service lanscape-atlas status` says `crashed` | The service failed 5 times in 5 minutes. Read the log, fix the cause, then `rc-service lanscape-atlas zap` and `rc-service lanscape-atlas start`. A config error names the key (for example `bind_port`); an unknown key is only a warning. |
 | `database schema version N is newer than supported` | Older code found a database a newer version migrated. Run the newer version again, or `setup-alpine.sh --restore` (see [Upgrade and rollback](#upgrade-and-rollback)). |
 | A deep scan finds nothing new, and the log says `deep scan of device N failed: CollectorError: nmap exited 1: NSE: failed to initialize the script engine` | nmap's script engine is missing. On Alpine: `apk add nmap-nselibs nmap-scripts`, or run `setup-alpine.sh` again, which installs them. No restart is needed. |
+| The Status page shows the `hubitat` collector failing | Check `url` is the hub's address only and that hub login security is off in Hubitat (Atlas does not log in). A hub that is restarting is refused for a poll or two and recovers by itself. See [Z-Wave (Hubitat)](#z-wave-hubitat). |
+| The Z-Wave hub node is not linked to a device | `url` has a host name, or no device holds that IPv4 address as its lease. Use the hub's IP address. |
 | The router logs you out of its web UI | The ASUS collector uses the router's one admin session. Raise `interval_s` for `asusrouter` (the scripted install uses 300 s). |
 | Find says Home Assistant is unreachable | See [docs/bluetooth.md](docs/bluetooth.md#connecting-to-home-assistant) for the log line to look for. Check the URL (scheme, host and port) and that the token is from an administrator account. |
 | The installer exits with status 3 | A private repository: it printed a deploy key. Add it under the repository's Deploy keys and run the script again. |
@@ -644,6 +665,112 @@ and have no MCP tool.
 `GET /api/v1/search?q=` is the ranked search the pages use: devices (`kind: "device"`,
 `device_id`, `name`, `type`) in the Topology order, then rooms whose name contains the text
 (`kind: "room"`, `place_id`, `name`). `q` is at most 100 characters; blank gives `[]`.
+
+## Z-Wave (Hubitat)
+
+Atlas reads the Z-Wave network from a Hubitat hub and shows what the hub knows: which
+Z-Wave devices exist, which route each one takes to the hub, how strong its signal is, and how
+both changed over time. It is for finding a misbehaving device, deciding where a repeater
+would help, and replacing a dead switch without losing its name, place, and notes. It is
+**read-only**: Atlas never writes to the hub or the mesh. Inclusion, exclusion, and repair
+stay in Hubitat's own pages.
+
+### Turn it on
+
+Set the hub's address in `[hubitat]` in `config.toml`, or on a scripted install set
+`HUBITAT_URL` in `/etc/lanscape-atlas/setup.env` and run the installer again:
+
+```toml
+[hubitat]
+url = "http://192.0.2.20"
+```
+
+- The value is only the hub's address: `http://` or `https://`, a host, and an optional port.
+  A user, path, query, or fragment is refused at startup, and by the installer before it
+  changes anything.
+- **Hub login security must be off.** The collector sends two `GET` requests, to
+  `/hub/zwaveDetails/json` and `/hub2/roomsList`, every 120 seconds and never logs in. With
+  Hubitat's hub security on, those requests are refused and the Status page shows the
+  `hubitat` collector failing.
+- **Use the hub's IP address, not a host name.** The mesh links its hub node to the device
+  that holds that IPv4 address as its lease. Give the hub a fixed lease (or a DHCP reservation)
+  so the address does not move. With a host name, or an address no device holds, the hub node
+  is still drawn but is not tied to a device.
+- On a scripted install under [Release mode](#release-mode), a dashboard deploy does not
+  render `setup.env`; run `setup-alpine.sh` as root to apply a change.
+
+Each Z-Wave device becomes an Atlas device with an interface `hubitat:<Hubitat device id>`,
+named and typed from Hubitat (a name you set yourself always wins). A node Hubitat lists
+with no device behind it is a **ghost**; it is not a device (see Status below). Z-Wave
+devices never expire on their own, so a dead switch stays until you forget it.
+
+### Where it shows up
+
+- **Inbox:** a new Z-Wave device is listed like any new device, with a *Z-Wave* tag and its
+  Hubitat room where the IP and vendor would be. The first poll after you turn Z-Wave on is the
+  baseline: it creates the devices but announces none of them as new.
+- **Status:**
+  - *Hubitat rooms* lists each Hubitat room with the place it is mapped to and the place whose
+    name is closest. Nothing is mapped until you press *Map*. Mapped rooms place their devices
+    (room only, no point) on the next poll, as the `collector:hubitat` actor, so History shows
+    it and Undo works. A device you place yourself stays where you put it.
+  - *Z-Wave ghosts* lists ghost nodes by node id. Remove them in Hubitat's Z-Wave details page.
+  - The `hubitat` collector has its own row, like the router.
+- **Topology:** with `[hubitat]` set, a **Network | Z-Wave** tab pair appears. The Z-Wave tab
+  draws the hub, the repeaters, and the end devices. A line is a hop that at least one device
+  routes through; thicker means more routes. A weak hop is amber and dashed, a ghost is red.
+  Click a node to light up its route and every device that routes through it. The layout is
+  automatic and is never saved.
+- **Device page:** a *Z-Wave* panel with the route by name, speed, signal, packet errors,
+  neighbours, route changes, last heard, node id, security, and driver; the devices it relays
+  for (they lose their path while it is out); a 30-day signal sparkline; and the route
+  changes. The state reads in the mesh, failed (Hubitat), or left the mesh.
+- **Floor plan:** a *Z-Wave* toggle (off by default, nothing saved) draws the current routes
+  between placed devices, using the point if set, else the room's centroid. Devices not on the
+  plan are counted in the legend, and the hub's hops are drawn only when the device that holds
+  the hub's address is on the plan.
+- **HTTP API:** `GET /api/v1/zwave/mesh` (nodes, hops, ghosts, and devices that left the
+  mesh), `GET /api/v1/devices/{id}/zwave?days=30` (the device panel's data),
+  `GET /api/v1/hubitat/rooms`, and `PUT /api/v1/hubitat/rooms/{id}/place` (the room mapping).
+- **MCP:** `get_zwave_mesh`, the same data as `GET /api/v1/zwave/mesh`. There are no Z-Wave
+  write tools.
+
+A hop is **weak** when the far node's signal is -15 dB or lower, it has any packet errors, or
+its route is three or more hops.
+
+### Replace a device
+
+1. Exclude the old switch in Hubitat. After two polls (about four minutes) it has left the
+   mesh: it stays in Atlas, goes offline, and its page says so.
+2. Include the new switch in Hubitat and give it the same name. The next poll adds it to
+   the Inbox as a new device.
+3. In the Inbox, press **Replaces <old name>** on the new device. It appears when the new
+   device's Hubitat name matches (ignoring case and extra spaces) that of a device that
+   has left the mesh. For a renamed or misspelled replacement, use the claim search on the
+   same card.
+4. The old device keeps its id, name, notes, place, point, and online/offline alert setting, and
+   the new device is merged into it in one History batch. Undo restores both. The old device's
+   page then shows both Z-Wave interfaces, so the history before and after the swap stays visible.
+
+### Alerts and failed polls
+
+A new Z-Wave device sends the same `new_device` notice as any other, with "Z-Wave" and its
+place (or Hubitat room) where the vendor would be. Offline and online notices work as for
+network devices and are off until you set **Online/offline alerts** to `on` on the device's page
+and keep `online` and `offline` in `[notify] events`. See [Notifications](#notifications).
+
+A Z-Wave device counts as online while its node is in the mesh and Hubitat reports it `OK`.
+Hubitat's own last-heard time is shown but does not decide presence.
+
+**A failed or rejected poll freezes presence for devices that are only Z-Wave.** A hub that is
+rebooting or restarting its Z-Wave stack can answer with no nodes or a few. Atlas refuses such
+a poll (an empty list while devices are in the mesh, at least two and more than half of the
+devices missing at once, or `enabled` or `healthy` false), writes nothing, and does not let those devices
+go offline, so a hub reboot sends no offline alerts. A device leaves the mesh only after it is
+missing from two successful polls in a row. The Status page shows the collector failing until a
+poll succeeds.
+
+Z-Wave signal and route history is kept `[hubitat] retention_days` (30 by default).
 
 ## Notifications
 
@@ -852,7 +979,7 @@ Tools: `find_device`, `list_devices`, `get_device`, `list_services`, `update_dev
 `get_floor_plan`, `place_devices`, `where_is`, `ble_candidates`, `claim_ble`, `hide_ble`,
 `get_ble_identities`, `unclaim_ble`, `list_ble_hidden`, `unhide_ble`, `list_ble_scanners`,
 `link_scanner`, `get_topology`, `add_placeholder`, `add_link`, `remove_link`, `save_room`,
-`rename_room`, `get_collector_status`.
+`rename_room`, `get_collector_status`, `get_zwave_mesh`.
 
 `get_collector_status` is `GET /api/v1/collectors`: per collector, when it last worked, its
 last (redacted) error and how many runs in a row have failed. Drawing on the floor plan,
@@ -980,6 +1107,20 @@ Tools:
   phone"), so pass `--names` with them too. Other manufacturer payloads and `service_data`
   values are copied as they are; review them by hand.
 
+  For a Hubitat capture, save the two pages the collector reads (`/hub/zwaveDetails/json` and
+  `/hub2/roomsList`) and pass both with `--hubitat`:
+
+  ```sh
+  python scripts/anonymize.py --seed SOME_SEED --hubitat zwaveDetails.json roomsList.json --out-dir fixtures/
+  ```
+
+  It writes `hubitat_zwave_details.json` and `hubitat_rooms.json` into the folder. Device names
+  become `Light 1`, `Light 2`, and so on, room names `Room A`, `Room B`, and so on, and Hubitat
+  device ids are renumbered from 101, the same in both files. Node ids, routes, and signal
+  values are kept. Every other string goes through `--names` and the address rewriting. Review
+  the output for any field the hub added that the script does not know about, such as a
+  driver type that names a person's custom code.
+
 Neither tool detects bare 12-hex-digit MACs without separators (for example
 `aabbccddeeff`). Review such values by hand before committing.
 
@@ -991,6 +1132,10 @@ Neither tool detects bare 12-hex-digit MACs without separators (for example
 - Phones and other devices with randomized MACs appear as new interfaces until you
   claim them onto a device in the Inbox.
 - The ASUS router collector has only been tested against a simulated router.
+- Z-Wave is read from Hubitat only, one hub, and read-only. It was built against a Hubitat
+  C-7 on firmware 2.5.3; only the node state `OK` has been seen in a capture, so any other
+  value is shown as reported and treated as not healthy.
+- A Hubitat device that is not on the Z-Wave radio (Zigbee, virtual, cloud) is not shown.
 
 ## Roadmap
 
@@ -999,7 +1144,7 @@ Neither tool detects bare 12-hex-digit MACs without separators (for example
 | 2 (done) | Floor plan: upload an image or SVG, draw rooms, drag devices onto them |
 | 3 (done) | Bluetooth "Find" via Home Assistant and ESP32/ESPHome Bluetooth proxies, with rough room location |
 | 4 (done) | New-device and online/offline notifications, to Home Assistant through a webhook trigger or to ntfy. Publishing devices to Home Assistant as MQTT entities is not planned. |
-| 5 | Z-Wave devices via Hubitat or Home Assistant |
+| 5 (done) | Z-Wave devices and mesh routes from a Hubitat hub (read-only). |
 
 ## License
 
