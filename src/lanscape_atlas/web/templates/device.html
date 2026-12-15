@@ -111,6 +111,53 @@
 </div>
 {% endif %}
 
+{% if zwave %}
+<div class="card" id="device-zwave">
+  <h2>Z-Wave</h2>
+  <p class="muted">Read from Hubitat. Atlas cannot change the mesh.</p>
+  {% for z in zwave %}{% set v = z.v %}{% set st = v.state %}
+  <section class="zwave-iface" id="zwave-iface-{{ v.interface_id }}">
+    <h3>Node {{ v.node_id }}
+      <span class="chip {{ 'ok' if z.ok else 'fail' }}">{{ z.state_label }}</span></h3>
+    <dl class="zwave-facts">
+      <dt>Route</dt><dd>{{ z.route }}{% if st.hops %} <span class="muted">({{ st.hops }} hop{{ "" if st.hops == 1 else "s" }})</span>{% endif %}</dd>
+      <dt>Speed</dt><dd>{{ st.speed or "unknown" }}</dd>
+      <dt>Signal</dt><dd>{% if st.rssi_db is not none %}{{ st.rssi_db }} dB{% if st.weak %} <span class="tag new">weak</span>{% endif %}{% else %}unknown{% endif %}</dd>
+      <dt>Packet errors</dt><dd>{{ "unknown" if st.per is none else st.per }}</dd>
+      <dt>Neighbours</dt><dd>{{ "unknown" if st.neighbors is none else st.neighbors }}</dd>
+      <dt>Route changes</dt><dd>{{ "unknown" if st.route_changes is none else st.route_changes }}</dd>
+      <dt>Last heard</dt><dd class="mono">{{ st.last_heard|ts or "never" }}</dd>
+      <dt>Node id</dt><dd>{{ v.node_id }}</dd>
+      <dt>Security</dt><dd>{{ st.security or "unknown" }}</dd>
+      <dt>Driver</dt><dd>{{ st.driver or "unknown" }}</dd>
+    </dl>
+    {% if v.in_mesh %}
+    <h4>Relays for</h4>
+    {% if v.relays_for %}
+    <p class="relays-for">{% for i, n in v.relays_for %}<a href="{{ root }}/devices/{{ i }}">{{ n }}</a>{{ ", " if not loop.last }}{% endfor %}</p>
+    <p class="muted">These devices lose their path while this one is out.</p>
+    {% else %}<p class="muted">No other device routes through this one.</p>{% endif %}
+    {% endif %}
+    <h4>Signal, last 30 days</h4>
+    {% if z.spark %}
+    <svg class="zwave-spark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {{ z.spark.width }} {{ z.spark.height }}" width="{{ z.spark.width }}" height="{{ z.spark.height }}" role="img" aria-label="Signal from {{ z.spark.low }} to {{ z.spark.high }} dB over {{ z.spark.count }} reading{{ '' if z.spark.count == 1 else 's' }}">
+      <line class="zwave-spark-weak" x1="0" x2="{{ z.spark.width }}" y1="{{ z.spark.weak_y }}" y2="{{ z.spark.weak_y }}"/>
+      <polyline class="zwave-spark-line" points="{{ z.spark.points }}"/>
+      <circle class="zwave-spark-last" cx="{{ z.spark.last[0] }}" cy="{{ z.spark.last[1] }}" r="2.5"/>
+    </svg>
+    <p class="muted">Dashed line: the weak mark ({{ weak_db }} dB). {{ z.spark.low }} dB at the lowest, {{ z.spark.high }} dB at the highest.</p>
+    {% else %}<p class="muted">No signal readings in the last 30 days.</p>{% endif %}
+    <h4>Route changes</h4>
+    {% if v.route_changes %}
+    <ul class="zwave-changes">
+      {% for at, old, new in v.route_changes %}<li><span class="mono">{{ at|ts }}</span> {{ old }} became {{ new }}</li>{% endfor %}
+    </ul>
+    {% else %}<p class="muted">None in the last 30 days.</p>{% endif %}
+  </section>
+  {% endfor %}
+</div>
+{% endif %}
+
 <h2>Interfaces</h2>
 <div class="table-wrap">
 <table>

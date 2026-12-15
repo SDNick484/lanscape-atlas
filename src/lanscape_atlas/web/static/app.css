@@ -494,3 +494,19 @@ fieldset.card legend { font-weight: 600; padding: 0 4px; }
 .fp-handle-line { stroke: var(--accent); vector-effect: non-scaling-stroke; }
 .fp-view .fp-handle-line { stroke-width: calc(1.5px / var(--fp-zoom, 1)); }
 .fp-handle-rotate { fill: var(--accent); }
+
+/* Z-Wave pages (issue #131): the device panel, the Inbox replace row, Status tables. */
+.zwave-iface { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--border); }
+.zwave-iface:first-of-type { border-top: 0; padding-top: 0; }
+.zwave-iface h3 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.zwave-iface h4 { margin: 12px 0 4px; font-size: 0.95em; }
+.zwave-facts { display: grid; grid-template-columns: max-content 1fr; gap: 2px 16px; margin: 8px 0; }
+.zwave-facts dt { color: var(--muted); }
+.zwave-facts dd { margin: 0; overflow-wrap: anywhere; }
+.zwave-spark { display: block; max-width: 100%; height: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
+.zwave-spark-line { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.zwave-spark-last { fill: var(--accent); }
+.zwave-spark-weak { stroke: var(--danger); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.6; vector-effect: non-scaling-stroke; }
+.zwave-changes { margin: 4px 0; padding-left: 18px; }
+.replace-row { margin: 8px 0; }
+.replace-row form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

@@ -13,6 +13,7 @@ so a ``atlas:devices`` event never re-renders the list and never clears a ticked
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +22,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from lanscape_atlas.errors import Invalid, NotFound
 from lanscape_atlas.service import queries as q
+from lanscape_atlas.service import zwave_queries as zq
 from lanscape_atlas.service.core import BULK_TRUST_MAX
 from lanscape_atlas.web.common import (
     ACTOR,
@@ -40,9 +42,19 @@ router = APIRouter(include_in_schema=False)
 
 
 @dataclass(frozen=True)
+class ZwaveInbox:
+    """What the Inbox shows for a Z-Wave device where the MAC and IP would be."""
+
+    interface_id: int  # the Z-Wave interface a **Replaces** button claims onto the old device
+    room: str | None  # Hubitat's name for its room
+    replaces: list[tuple[int, str]]  # devices that left the mesh under the same Hubitat name
+
+
+@dataclass(frozen=True)
 class InboxItem:
     device: q.DeviceSummary
     interfaces: list[q.InterfaceView]
+    zwave: ZwaveInbox | None = None
 
 
 @dataclass(frozen=True)
@@ -52,6 +64,19 @@ class ClaimSearch:
     interface_id: int
     q: str
     results: list[dict[str, Any]]
+
+
+def _item(conn: sqlite3.Connection, d: q.DeviceSummary, rooms: dict[int, str]) -> InboxItem:
+    """One Inbox entry. A device with a Z-Wave interface also gets its room and replace buttons."""
+    interfaces = q.device_interfaces(conn, d.id)
+    live = next((i for i in interfaces if i.kind == "zwave"), None)
+    if live is None:
+        return InboxItem(d, interfaces)
+    room_id = str(live.hints.get("hubitat_room_id", ""))
+    room = rooms.get(int(room_id)) if room_id.isdigit() else None
+    return InboxItem(
+        d, interfaces, ZwaveInbox(live.id, room, zq.replacement_candidates(conn, d.id))
+    )
 
 
 def _inbox_page(
@@ -66,9 +91,11 @@ def _inbox_page(
     svc = get_service(request)
     search: ClaimSearch | None = None
     with svc.lock:
+        rooms = {
+            int(r[0]): str(r[1]) for r in svc.conn.execute("SELECT id, name FROM hubitat_room")
+        }
         items = [
-            InboxItem(d, q.device_interfaces(svc.conn, d.id))
-            for d in q.inbox(svc.conn, window_min=svc.ip_match_window_min)
+            _item(svc.conn, d, rooms) for d in q.inbox(svc.conn, window_min=svc.ip_match_window_min)
         ]
         if claim is not None and q_text.strip():
             owner = next(
