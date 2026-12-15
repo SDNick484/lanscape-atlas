@@ -1,5 +1,7 @@
 # lanscape-atlas — Phase 5 Design: Z-Wave through Hubitat
 
+> **Status line added 2026-12-14:** Shipped in PRs #136 to #147 and #149, with the anonymizer support, fake-house test, and documentation in the PR that adds this line. The status below is the one written at the time.
+
 **Status:** Approved by the owner (2026-12-14).
 **Scope:** Phase 5 of §11 of the Phase 1 design. Phases 1 to 4 are complete, including
 Phase 4's installer keys (`NOTIFY_*`, PR #120, merged 2026-12-15).
