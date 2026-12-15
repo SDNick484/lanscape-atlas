@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% block title %}Floor plan{% endblock %}
 {% block content %}
+{#- The Z-Wave layer exists only when [hubitat] is configured. -#}
+{%- set zwave = request.app.state.settings.hubitat is not none %}
 <div id="fp-app" class="fp" data-root="{{ root }}" data-csrf="{{ csrf }}">
   <div class="fp-toolbar" role="toolbar" aria-label="Floor plan tools">
     {% if plan %}
@@ -22,6 +24,9 @@
     <label class="fp-toggle" title="Snap to wall and room corners, and to the grid (hold Alt to stop snapping)"><input type="checkbox" id="snap-toggle" checked> Snap</label>
     {% if plan.width_mm %}
     <label class="fp-toggle"><input type="checkbox" id="lengths-toggle" checked> Show lengths</label>
+    {% endif %}
+    {% if zwave %}
+    <label class="fp-toggle" title="Draw the Z-Wave routes between placed devices (nothing is saved)"><input type="checkbox" id="zwave-toggle" aria-controls="zw-legend"> Z-Wave</label>
     {% endif %}
     {% endif %}
     {% if svg %}
@@ -138,6 +143,15 @@
         Shift locks a wall to 0°, 45° or 90°; Alt stops snapping while held. Changes are kept until you
         press <em>Save changes</em>.</p>
       </div>
+      {%- if zwave %}
+      <p id="zw-legend" class="muted fp-zw-legend" hidden>
+        <span class="leg-group"><span class="sw zw-ok"></span>healthy hop</span>
+        <span class="leg-group"><span class="sw zw-weak"></span>weak hop</span>
+        <span id="zw-count" aria-live="polite"></span>
+        <span id="zw-note" class="error-text" role="alert"></span>
+        <span class="fp-zw-help">Thicker lines carry more routes. Select a device to light up its route and every device that routes through it.</span>
+      </p>
+      {%- endif %}
       <p class="muted fp-help">Drag devices from the list onto a room, or Tab to one and press <em>Enter</em>:
       the arrow keys move it, Page Up and Page Down (or the Room list) change room,
       <em>Enter</em> drops it and <em>Escape</em> cancels. Drag a placed device to move it
@@ -263,4 +277,7 @@
 <script src="{{ root }}/static/floorplan-draw.js" defer></script>
 <script src="{{ root }}/static/floorplan.js" defer></script>
 <script src="{{ root }}/static/floorplan-search.js" defer></script>
+{%- if zwave and svg %}
+<script src="{{ root }}/static/floorplan-zwave.js" defer></script>
+{%- endif %}
 {% endblock %}

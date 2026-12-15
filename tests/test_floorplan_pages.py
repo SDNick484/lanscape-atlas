@@ -604,3 +604,65 @@ def test_heard_entries_in_the_heard_rooms_tray(
         for d in data["roaming"] + data["unplaced"]
         if d["device_id"] != esp
     )
+
+
+# ------------------------------------------------- Z-Wave layer (Phase 5, Task 12)
+
+
+def _app_with_hubitat(tmp_path: Path, db: sqlite3.Connection, clock: Any, *, hubitat: bool) -> Any:
+    from lanscape_atlas.config import HubitatSettings, Settings
+    from lanscape_atlas.web.app import create_app
+
+    settings = Settings(
+        data_dir=tmp_path,
+        allowed_hosts=("testserver",),
+        hubitat=HubitatSettings(url="http://192.0.2.20") if hubitat else None,
+    )
+    return create_app(settings, conn=db, clock=clock, start_background=False)
+
+
+def _plan_page(app: Any) -> str:
+    with TestClient(app) as c:
+        assert c.get("/topology").status_code == 200  # sets the CSRF cookie
+        c.headers["X-CSRF-Token"] = c.cookies["atlas_csrf"]
+        assert _upload(c, "p.png", png_bytes(1600, 1200)).status_code == 303
+        html = c.get("/floorplan").text
+        if "floorplan-zwave.js" in html:
+            assert c.get("/static/floorplan-zwave.js").status_code == 200
+        return html
+
+
+def test_zwave_toggle_hidden_without_hubitat(
+    tmp_path: Path, db: sqlite3.Connection, clock: Any
+) -> None:
+    html = _plan_page(_app_with_hubitat(tmp_path, db, clock, hubitat=False))
+    assert 'id="plan-svg"' in html  # the plan is there; the layer is not
+    assert 'id="zwave-toggle"' not in html and 'id="zw-legend"' not in html
+    assert "floorplan-zwave.js" not in html
+
+
+def test_zwave_toggle_shown_with_hubitat_and_off_by_default(
+    tmp_path: Path, db: sqlite3.Connection, clock: Any
+) -> None:
+    html = _plan_page(_app_with_hubitat(tmp_path, db, clock, hubitat=True))
+    toggle = re.search(r'<input[^>]*id="zwave-toggle"[^>]*>', html)
+    assert toggle and "checked" not in toggle.group(0)
+    assert re.search(r'<label[^>]*>\s*<input[^>]*id="zwave-toggle"[^>]*>\s*Z-Wave\s*</label>', html)
+    legend = re.search(r'<p[^>]*id="zw-legend"[^>]*>', html)
+    assert legend and " hidden" in legend.group(0)  # hidden until the layer is on
+    # Loaded after the page script, which draws the plan this layer sits in.
+    assert html.index('src="/static/floorplan.js" defer') < html.index(
+        'src="/static/floorplan-zwave.js" defer'
+    )
+    # The CSP forbids inline script and style: neither may appear in the layer's markup.
+    assert "<style" not in html
+    for tag in (toggle.group(0), legend.group(0)):
+        assert "style=" not in tag
+
+
+def test_zwave_toggle_absent_without_a_plan(
+    tmp_path: Path, db: sqlite3.Connection, clock: Any
+) -> None:
+    with TestClient(_app_with_hubitat(tmp_path, db, clock, hubitat=True)) as c:
+        html = c.get("/floorplan").text
+    assert 'id="zwave-toggle"' not in html

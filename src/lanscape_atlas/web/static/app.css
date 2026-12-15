@@ -520,3 +520,27 @@ fieldset.card legend { font-weight: 600; padding: 0 4px; }
 .topo-legend .sw.zw-weak { border-top-color: var(--edge-wifi); border-top-style: dashed; }
 .topo-legend .sw.zw-ghost { border-top-color: var(--danger); border-top-style: dashed; }
 .topo-tip { position: absolute; z-index: 3; max-width: 260px; padding: 3px 8px; font-size: 12px; pointer-events: none; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 2px 10px rgb(0 0 0 / 12%); }
+
+/* Floor plan: Z-Wave route layer (Phase 5). Lines between placed devices, the legend, and the
+   rings round a selected device's route. Strokes are divided by --fp-zoom to stay constant on screen. */
+.fp-zwave { pointer-events: none; }
+.zw-hop { fill: none; stroke: var(--edge-wired); stroke-linecap: round; vector-effect: non-scaling-stroke; opacity: 0.85; }
+.zw-hop.zw-weak { stroke: var(--edge-wifi); }
+.fp-view .zw-w1 { stroke-width: calc(1.5px / var(--fp-zoom, 1)); }
+.fp-view .zw-w2 { stroke-width: calc(2.5px / var(--fp-zoom, 1)); }
+.fp-view .zw-w3 { stroke-width: calc(3.5px / var(--fp-zoom, 1)); }
+.fp-view .zw-w4 { stroke-width: calc(4.5px / var(--fp-zoom, 1)); }
+.fp-view .zw-w5 { stroke-width: calc(5.5px / var(--fp-zoom, 1)); }
+.fp-view .zw-w6 { stroke-width: calc(7px / var(--fp-zoom, 1)); }
+.fp-view .zw-hop.zw-weak { stroke-dasharray: calc(7px / var(--fp-zoom, 1)) calc(4px / var(--fp-zoom, 1)); }
+.zw-hop.zw-dim { opacity: 0.12; }
+.zw-hop.zw-on { stroke: var(--accent); opacity: 1; }
+.zw-ring { fill: none; stroke: var(--accent); vector-effect: non-scaling-stroke; }
+.fp-view .zw-ring { stroke-width: calc(2px / var(--fp-zoom, 1)); }
+.fp-view .zw-ring.zw-sel { stroke-width: calc(3px / var(--fp-zoom, 1)); }
+.fp-view .zw-ring.zw-dep { stroke-dasharray: calc(3px / var(--fp-zoom, 1)) calc(3px / var(--fp-zoom, 1)); }
+.fp-zw-legend { margin: 6px 0 0; font-size: 12.5px; }
+.fp-zw-legend .leg-group { margin-right: 10px; white-space: nowrap; }
+.fp-zw-legend .sw { display: inline-block; width: 22px; height: 0; margin: 0 4px 0 0; border-top: 3px solid var(--edge-wired); vertical-align: middle; }
+.fp-zw-legend .sw.zw-weak { border-top-color: var(--edge-wifi); border-top-style: dashed; }
+.fp-zw-legend .fp-zw-help { display: block; margin-top: 2px; }
