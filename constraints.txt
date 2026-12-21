@@ -20,7 +20,7 @@ anyio==4.16.0
     #   mcp
     #   sse-starlette
     #   starlette
-apscheduler==3.11.3
+apscheduler==3.11.4
     # via lanscape-atlas (pyproject.toml)
 ast-serialize==0.13.1
     # via mypy
@@ -49,9 +49,9 @@ defusedxml==0.7.1
     # via lanscape-atlas (pyproject.toml)
 distlib==0.4.5
     # via virtualenv
-fastapi==0.168.1
+fastapi==0.168.3
     # via lanscape-atlas (pyproject.toml)
-filelock==4.6.1
+filelock==4.7.0
     # via
     #   python-discovery
     #   virtualenv
@@ -100,11 +100,11 @@ librt==0.17.0 ; platform_python_implementation != 'PyPy'
     # via mypy
 markupsafe==3.0.4
     # via jinja2
-mcp==2.3.0
+mcp==2.4.0
     # via lanscape-atlas (pyproject.toml)
-mcp-types==2.3.0
+mcp-types==2.4.0
     # via mcp
-multidict==7.2.1
+multidict==7.3.0
     # via
     #   aiohttp
     #   yarl
@@ -116,7 +116,7 @@ mypy-extensions==1.2.0
     #   mypy
 nodeenv==1.12.0
     # via pre-commit
-opentelemetry-api==1.46.1
+opentelemetry-api==1.46.2
     # via
     #   fastapi
     #   mcp
@@ -131,9 +131,9 @@ pathspec==1.1.1
     #   mypy
 pillow==13.0.0
     # via lanscape-atlas (pyproject.toml)
-platformdirs==4.15.1
+platformdirs==4.16.0
     # via virtualenv
-playwright==1.66.0
+playwright==1.66.1
     # via lanscape-atlas (pyproject.toml)
 pluggy==1.7.0
     # via
@@ -164,9 +164,9 @@ pytest==9.2.0
     #   pytest-asyncio
 pytest-asyncio==1.5.0
     # via lanscape-atlas (pyproject.toml)
-python-discovery==1.9.14
+python-discovery==1.9.15
     # via virtualenv
-python-multipart==0.0.34
+python-multipart==0.0.37
     # via
     #   lanscape-atlas (pyproject.toml)
     #   mcp
@@ -182,11 +182,11 @@ rpds-py==2026.9.1
     # via
     #   jsonschema
     #   referencing
-ruff==0.17.7
+ruff==0.17.8
     # via lanscape-atlas (pyproject.toml)
-sse-starlette==3.8.0
+sse-starlette==4.0.1
     # via mcp
-starlette==1.10.0
+starlette==1.11.2
     # via
     #   fastapi
     #   mcp
@@ -227,13 +227,13 @@ tzlocal==5.4.5
     # via
     #   lanscape-atlas (pyproject.toml)
     #   apscheduler
-urllib3==2.8.0
+urllib3==2.8.1
     # via asusrouter
-uvicorn==0.57.0
+uvicorn==0.58.0
     # via
     #   lanscape-atlas (pyproject.toml)
     #   mcp
-virtualenv==21.18.1
+virtualenv==21.19.0
     # via pre-commit
 xmltodict==1.1.1
     # via asusrouter
