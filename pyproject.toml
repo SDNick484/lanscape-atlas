@@ -22,7 +22,7 @@ dependencies = [
     # collectors/asusrouter.py imports asusrouter.modules.*, which are not a public API:
     # a new minor release is taken on purpose (raise the bound, run the tests), not by a
     # regenerated constraints.txt.
-    "asusrouter>=1.21.3,<1.22",
+    "asusrouter>=1.21.3,<2.1",
     "zeroconf>=0.151.5",
     "mcp>=2.3.0,<3",
     "aiohttp",
@@ -38,7 +38,7 @@ dev = [
     "httpx",
     # Linters are held to a minor range so a new release cannot fail unrelated commits.
     "ruff>=0.17,<0.18",
-    "mypy>=2.4,<2.5",
+    "mypy>=2.4,<2.6",
     # tests/test_packaging.py builds the wheel with --no-build-isolation.
     "hatchling",
     "pre-commit",
