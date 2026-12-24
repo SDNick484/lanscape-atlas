@@ -24,7 +24,7 @@ apscheduler==3.11.4
     # via lanscape-atlas (pyproject.toml)
 ast-serialize==0.13.1
     # via mypy
-asusrouter==1.21.4
+asusrouter==2.0.0
     # via lanscape-atlas (pyproject.toml)
 attrs==26.1.0
     # via
@@ -108,7 +108,7 @@ multidict==7.3.0
     # via
     #   aiohttp
     #   yarl
-mypy==2.4.1
+mypy==2.5.0
     # via lanscape-atlas (pyproject.toml)
 mypy-extensions==1.2.0
     # via
