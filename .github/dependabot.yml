@@ -7,6 +7,13 @@ updates:
     groups:
       python-dependencies:
         patterns: ["*"]
+    ignore:
+      # collectors/asusrouter.py uses the library's internal modules, so a new minor or
+      # major release is taken by hand, with the collector ported (see pyproject.toml).
+      - dependency-name: asusrouter
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
   - package-ecosystem: github-actions
     directory: /
     schedule:

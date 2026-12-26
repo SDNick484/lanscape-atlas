@@ -108,7 +108,7 @@ multidict==7.3.0
     # via
     #   aiohttp
     #   yarl
-mypy==2.4.1
+mypy==2.5.0
     # via lanscape-atlas (pyproject.toml)
 mypy-extensions==1.2.0
     # via

@@ -38,7 +38,7 @@ dev = [
     "httpx",
     # Linters are held to a minor range so a new release cannot fail unrelated commits.
     "ruff>=0.17,<0.18",
-    "mypy>=2.4,<2.5",
+    "mypy>=2.4,<2.6",
     # tests/test_packaging.py builds the wheel with --no-build-isolation.
     "hatchling",
     "pre-commit",
