@@ -220,9 +220,14 @@ Delete `replaced-*` once you no longer need it. If the restore itself fails afte
 service was stopped, the script starts the service again with what is installed and says
 whether the data had already been restored.
 
-This path was written against stubs of `rc-service`, `pip` and `su`, and against this
-checkout's own `lanscape-atlas backup` and `restore`; it was not tested on Alpine itself
-(OpenRC, `su`, busybox `ls`, `sort` and `grep`, a real downgrade of the dependencies).
+CI runs all of this for every change (`deploy/rehearse-upgrade.sh`, the `rehearse-upgrade`
+job), as root in an Alpine container with OpenRC. It installs an older commit, upgrades it
+across a schema migration, looks with `--restore --dry-run`, rolls back with `--restore`,
+upgrades again, and tries a commit that cannot be built. After each step it checks the commit,
+the schema, the dependency versions, a named device, and a floor plan image. Still unproven: an
+unprivileged LXC container, OpenRC as the init of a real host, a restore of real (larger) data,
+`--restore FILE` and `--ref` with `--restore` (tested only with a stubbed system), and a restore
+that fails halfway (the same).
 
 ## Installer and service-account hardening
 
@@ -251,5 +256,7 @@ runs again; private copies under `/opt/lanscape-atlas` would miss nmap's securit
 updates; and neither has been shown to work for the collectors in an unprivileged
 Alpine LXC container, where `setcap` needs namespaced file capabilities. The symbolic
 link refusals are covered by the test suite, which CI runs under the shells it has
-(including busybox `sh` in an Alpine container); they were not tested on Alpine itself
-as root with OpenRC, and file capabilities were not tested at all.
+(including busybox `sh` in an Alpine container). CI also runs the whole installer as root with
+OpenRC in an Alpine container (`deploy/rehearse.sh` and `deploy/rehearse-upgrade.sh`), but
+plants no link there: the refusals themselves were not tested as root. An unprivileged LXC
+container was not tested, and file capabilities were not tested at all.

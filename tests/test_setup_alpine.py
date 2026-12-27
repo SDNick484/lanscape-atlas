@@ -2984,7 +2984,7 @@ def test_root_never_changes_ownership_by_name_in_the_data_dir() -> None:
 def test_deploy_doc_documents_the_symlink_rules_and_the_capabilities() -> None:
     text = " ".join((ROOT / "docs" / "deploy.md").read_text().split())
     section = text[text.index("## Installer and service-account hardening") :]
-    for needle in ("symbolic link", "file capabilities", "not tested on Alpine"):
+    for needle in ("symbolic link", "file capabilities", "not tested as root", "unprivileged LXC"):
         assert needle in section, needle
 
 
@@ -3432,7 +3432,8 @@ def test_deploy_doc_documents_upgrade_and_rollback() -> None:
         "schema",
         "constraints.txt",
         "config.toml",
-        "not tested on Alpine",
+        "deploy/rehearse-upgrade.sh",
+        "Still unproven",
     ):
         assert needle in section, needle
 

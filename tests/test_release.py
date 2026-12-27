@@ -2,8 +2,9 @@
 
 deploy/app.toml is the manifest, deploy/build.sh builds one release, and
 deploy/openrc/lanscape-atlas is the init script. The real adopt, deploy, and rollback run in
-deploy/rehearse.sh (the CI `release` job); these tests keep the files in step with the
-installer, which stays the way to install the app by hand.
+deploy/rehearse.sh (the CI `release` job), and the installer's upgrade and --restore in
+deploy/rehearse-upgrade.sh (the CI `rehearse-upgrade` job); these tests keep the files
+in step with the installer, which stays the way to install the app by hand.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ SETUP = (ROOT / "deploy" / "setup-alpine.sh").read_text(encoding="utf-8")
 INIT = (ROOT / "deploy" / "openrc" / "lanscape-atlas").read_text(encoding="utf-8")
 CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 REHEARSE = (ROOT / "deploy" / "rehearse.sh").read_text(encoding="utf-8")
+REHEARSE_UPGRADE = (ROOT / "deploy" / "rehearse-upgrade.sh").read_text(encoding="utf-8")
 
 
 def test_manifest_names_the_service_user_and_data() -> None:
@@ -137,3 +139,36 @@ def test_ci_has_the_release_job() -> None:
     assert re.search(r"^HA_DEPLOY_SHA=[0-9a-f]{40}$", REHEARSE, re.M)
     assert "ha-deploy manifest-check $CHECKOUT/deploy/app.toml" in REHEARSE
     assert REHEARSE.rstrip().endswith("printf '\\nALL OK\\n'")
+
+
+def test_ci_has_the_upgrade_rehearsal_job() -> None:
+    job = CI.split("\n  rehearse-upgrade:\n", 1)[1].split("\n  # ", 1)[0]
+    assert "timeout-minutes: 30" in job
+    assert "fetch-depth: 0" in job  # the older commit is installed from the history
+    caps = "--cap-add NET_ADMIN --cap-add SYS_PTRACE"
+    script = "sh /src/deploy/rehearse-upgrade.sh"
+    assert f'docker run --rm {caps} -v "$PWD:/src:ro" alpine:3.24 {script}' in job
+
+
+def test_the_upgrade_rehearsal_starts_from_a_fixed_commit_and_rolls_back() -> None:
+    assert re.search(r"^OLD=[0-9a-f]{40}$", REHEARSE_UPGRADE, re.M)
+    assert "setup-alpine.sh --ref $OLD" in REHEARSE_UPGRADE
+    assert "setup-alpine.sh --restore --dry-run" in REHEARSE_UPGRADE
+    assert re.search(r"setup-alpine\.sh --restore$", REHEARSE_UPGRADE, re.M)
+    assert REHEARSE_UPGRADE.rstrip().endswith("printf '\\nALL OK\\n'")
+
+
+@pytest.mark.parametrize("name", ["rehearse.sh", "rehearse-upgrade.sh"])
+def test_the_rehearsals_are_shellcheck_clean(name: str) -> None:
+    if not shutil.which("shellcheck"):
+        if os.environ.get("CI"):
+            pytest.fail("shellcheck is not installed but CI is set")
+        pytest.skip("shellcheck not installed")
+    # -x follows the source line into deploy/rehearse-lib.sh.
+    proc = subprocess.run(
+        ["shellcheck", "-x", "--shell=sh", str(ROOT / "deploy" / name)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout

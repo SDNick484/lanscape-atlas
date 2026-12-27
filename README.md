@@ -186,8 +186,9 @@ happens while the old version is still running, and a run that changes the code 
 the database and floor plans first. To go back, use `setup-alpine.sh --restore`, which
 restores that backup together with the matching code. Going back with `--ref <old commit>`
 does not work once a migration has run. The full procedure, with every flag and what each
-step does, is in [docs/deploy.md](docs/deploy.md#upgrade-and-rollback); it was written
-against stubs and not tested on Alpine itself.
+step does, is in [docs/deploy.md](docs/deploy.md#upgrade-and-rollback). CI rehearses an upgrade
+across a migration, the rollback, and a second upgrade in an Alpine container with OpenRC
+(`deploy/rehearse-upgrade.sh`); an unprivileged LXC container and real data are still unproven.
 
 ```sh
 sh setup-alpine.sh --dry-run               # look first; changes nothing

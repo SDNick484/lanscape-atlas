@@ -23,7 +23,8 @@ python scripts/check_leaks.py
   [Dependency versions](README.md#dependency-versions), then
   `LANSCAPE_BROWSER_TESTS=1 pytest tests/browser`. Without that variable a missing install skips.
 - Only CI runs `alpine` (the same checks on musl, plus a wheel smoke test), `release`
-  ([rehearse.sh](deploy/rehearse.sh)), `wheel`, and `audit` (`pip-audit` of `constraints.txt`).
+  ([rehearse.sh](deploy/rehearse.sh)), `rehearse-upgrade`
+  ([rehearse-upgrade.sh](deploy/rehearse-upgrade.sh)), `wheel`, and `audit` (`pip-audit` of `constraints.txt`).
 
 The full `pytest` run takes several minutes. While iterating, run the files for what you touch:
 
