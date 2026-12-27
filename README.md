@@ -768,7 +768,8 @@ a poll (an empty list while devices are in the mesh, at least two and more than 
 devices missing at once, or `enabled` or `healthy` false), writes nothing, and does not let those devices
 go offline, so a hub reboot sends no offline alerts. A device leaves the mesh only after it is
 missing from two successful polls in a row. The Status page shows the collector failing until a
-poll succeeds.
+poll succeeds. A poll with an empty rooms list leaves devices in their places and keeps their
+Hubitat room hint, and the rest of the poll is ingested as usual.
 
 Z-Wave signal and route history is kept `[hubitat] retention_days` (30 by default).
 
