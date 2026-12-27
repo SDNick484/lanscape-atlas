@@ -202,8 +202,9 @@ database cannot open it. Then stop the service, update the checkout, run
 `pip install -c constraints.txt .` with the virtualenv's pip, run `lanscape-atlas migrate`,
 and start the service.
 
-Edit `setup.env`, not `config.toml`, on a scripted install: the installer regenerates
-`config.toml` from it and stops, naming the settings, when a hand edit would be lost
+Edit `setup.env`, not `config.toml`, on a scripted install, and put a setting that has no
+`setup.env` key in `overrides.toml` (see [Configuration](#configuration)). The installer
+regenerates `config.toml` from both and stops, naming the settings, when a hand edit would be lost
 (`--discard-config-edits` overwrites them; each replaced file is kept as
 `config.toml.YYYYmmdd-HHMMSS`). See [docs/deploy.md](docs/deploy.md#scripted-install-and-upgrade).
 
@@ -246,14 +247,16 @@ Once `/opt/lanscape-atlas/current` exists, `setup-alpine.sh` steps aside for the
 longer checks out, builds, installs, backs up, migrates, stops, or starts anything for a new
 version, refuses `--restore` and `--ref` (rollback is ha-deploy's), and leaves
 `/etc/init.d/lanscape-atlas` to ha-deploy. It still installs packages, keeps the service user
-and data directory, renders `config.toml` from `setup.env` (and restarts the service only when
+and data directory, renders `config.toml` from `setup.env` and `overrides.toml` (and restarts the service only when
 that file changed), and installs log rotation and the weekly `update-oui` job, which runs the
-release. Keep using it for settings: edit `setup.env` and run it again.
+release. Keep using it for settings: edit either file and run it again.
 
-A dashboard deploy from ha-deploy ships code only and does not read `setup.env`. To change a
+A dashboard deploy from ha-deploy ships code only and does not read either file. To change a
 setting under release mode (for example `HUBITAT_URL` for [Z-Wave](#z-wave-hubitat), or a
-`NOTIFY_*` key), edit `/etc/lanscape-atlas/setup.env` and run `setup-alpine.sh` as root. It
-renders `config.toml` and restarts the service only when that file changed.
+`NOTIFY_*` key), edit `/etc/lanscape-atlas/setup.env`, or
+`/etc/lanscape-atlas/overrides.toml` for a setting without a key there, and run
+`setup-alpine.sh` as root. It renders `config.toml`, has the running release load it first (a
+value the app refuses changes nothing), and restarts the service only when that file changed.
 
 After adoption, `/opt/lanscape-atlas/src`, `venv`, and `.deployed-commit` are no longer used
 and can be removed. A hand-made `update-oui` line in `/etc/crontabs/root` (the manual install)
@@ -293,6 +296,12 @@ to the matching code: see [Upgrade and rollback](#upgrade-and-rollback).
 Settings live in `$LANSCAPE_DATA_DIR/config.toml` (default data directory
 `/var/lib/lanscape-atlas`). `config.example.toml` is a commented starting
 point with every key; an unset key takes the default in the tables below.
+
+On a scripted install, `config.toml` is generated: set the keys that
+`deploy/setup.env.example` lists in `/etc/lanscape-atlas/setup.env`, and any other setting in
+`/etc/lanscape-atlas/overrides.toml`, then run `setup-alpine.sh` again. `overrides.toml` has the
+format of `config.toml` and holds only what you change; start from
+`deploy/overrides.example.toml`. See [docs/deploy.md](docs/deploy.md#settings-without-a-setupenv-key).
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -374,7 +383,8 @@ every network device by MAC address, and `hubitat` is the only source of Z-Wave 
 `hubitat` interval lengthens the grace for every device). `mdns` and `ssdp` only add sightings, and a collector on a
 `cron` schedule is ignored. So `arp` at `interval_s = 1200` gives a 40 minute grace and a
 120 minute one for phones, instead of every device flapping offline between scans. Set
-`presence_grace_min` and `mobile_presence_grace_min` (whole minutes, at least 1) to use your own values.
+`presence_grace_min` and `mobile_presence_grace_min` (whole minutes, at least 1) to use your own
+values, on a scripted install in `overrides.toml`.
 
 After a restart no device is marked offline until every enabled interval collector has
 completed one run, or one grace period has passed, whichever comes first. Devices that
@@ -559,7 +569,7 @@ error, redacted) and the log, `/var/log/lanscape-atlas.log` on the Alpine instal
 | `403` "cross-origin request refused" on a form or button | The browser sent an `Origin` that differs from the `Host`. Behind a reverse proxy, make it pass the original `Host` header. |
 | `401` `{"detail": "unauthorized"}` from `/api`, `/mcp` or `/metrics` | `api_token` is set; send `Authorization: Bearer <token>`. The pages do not need it. |
 | No devices, or only a few | The host must be bridged onto the segment it scans (see [Requirements](#requirements)). Check `scan_interface`, and the Status page for an `arp` error: `arp-scan` needs `cap_net_raw`, which the init script grants on OpenRC 0.45 or newer. |
-| Devices flap offline between scans | The presence grace is derived from the slowest `arp` or `asusrouter` interval. Raise `presence_grace_min`; see [Configuration](#configuration). |
+| Devices flap offline between scans | The presence grace is derived from the slowest `arp` or `asusrouter` interval. Raise `presence_grace_min`, on a scripted install in `/etc/lanscape-atlas/overrides.toml`; see [Configuration](#configuration). |
 | No vendor names | `lanscape-atlas update-oui` downloads the vendor list; until then a small packaged sample is used. |
 | `rc-service lanscape-atlas status` says `crashed` | The service failed 5 times in 5 minutes. Read the log, fix the cause, then `rc-service lanscape-atlas zap` and `rc-service lanscape-atlas start`. A config error names the key (for example `bind_port`); an unknown key is only a warning. |
 | `database schema version N is newer than supported` | Older code found a database a newer version migrated. Run the newer version again, or `setup-alpine.sh --restore` (see [Upgrade and rollback](#upgrade-and-rollback)). |
@@ -569,7 +579,8 @@ error, redacted) and the log, `/var/log/lanscape-atlas.log` on the Alpine instal
 | The router logs you out of its web UI | The ASUS collector uses the router's one admin session. Raise `interval_s` for `asusrouter` (the scripted install uses 300 s). |
 | Find says Home Assistant is unreachable | See [docs/bluetooth.md](docs/bluetooth.md#connecting-to-home-assistant) for the log line to look for. Check the URL (scheme, host and port) and that the token is from an administrator account. |
 | The installer exits with status 3 | A private repository: it printed a deploy key. Add it under the repository's Deploy keys and run the script again. |
-| The installer stopped and names a setting in `config.toml` | A hand edit would be lost. Move it into `setup.env`, or re-run with `--discard-config-edits`. |
+| The installer stopped and names a setting in `config.toml` | A hand edit would be lost. Move it into `setup.env` or `overrides.toml`, as the list says, or re-run with `--discard-config-edits`. |
+| The installer says `overrides.toml` was refused, or that the app refuses a value | Nothing was changed, and the service was not touched. The message names the key: correct it in `/etc/lanscape-atlas/overrides.toml` (or `setup.env`) and re-run. See [docs/deploy.md](docs/deploy.md#settings-without-a-setupenv-key). |
 | `/healthz` answers 503 | The database did not answer within 2 s, or the scheduler is not running (starting up or shutting down). See [health and metrics](#http-api-health-and-metrics). |
 
 ## Live updates
@@ -796,8 +807,8 @@ quiet_hours = "22:00-07:00"
 
 On a scripted install, set these in `setup.env` instead (`NOTIFY_URL`, `NOTIFY_KIND`,
 `NOTIFY_SECRET`, `NOTIFY_EVENTS`, `NOTIFY_RANDOM_MACS`, `NOTIFY_QUIET_HOURS`; see
-`deploy/setup.env.example`) and re-run the installer. `hold_min` and `timeout_s` keep their
-defaults there.
+`deploy/setup.env.example`), and `hold_min` and `timeout_s` in
+[`overrides.toml`](#configuration), and re-run the installer.
 
 Online and offline notifications are off for every device until you set **Online/offline
 alerts** to `on` on its page (or set the device field `notify_presence` to `true` through the

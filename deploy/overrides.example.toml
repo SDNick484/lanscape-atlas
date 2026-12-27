@@ -1,0 +1,23 @@
+# Settings without a key in setup.env, for an install made by deploy/setup-alpine.sh (also
+# under ha-deploy's release mode). Optional. On the server:
+#
+#   cp overrides.example.toml /etc/lanscape-atlas/overrides.toml
+#   chown root:root /etc/lanscape-atlas/overrides.toml
+#   chmod 600 /etc/lanscape-atlas/overrides.toml
+#
+# Then uncomment or add what you want to change, and run setup-alpine.sh as root. The format
+# is that of config.toml, and config.example.toml lists every setting with its default. Leave
+# out what setup.env controls (the installer names the key to use) and data_dir. A setting
+# you remove from here goes back to its default on the next run.
+
+# Minutes a device may go unseen before it is marked offline.
+# presence_grace_min = 20
+
+# Turn a collector off.
+# [collectors.ssdp]
+# enabled = false
+
+# Run the nightly nmap scan at another time. A cron line replaces the collector's interval_s,
+# and interval_s replaces its cron line.
+# [collectors.nmap_light]
+# cron = "30 4 * * *"
