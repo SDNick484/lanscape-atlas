@@ -138,3 +138,5 @@ Everything on `main` so far, by build phase.
   so a file of another format is refused without running any other decoder. The `pip-audit` job
   ignores CVE-2026-137940 (Pillow `ImageMath`, not used by the app) until a test sees the Pillow
   pin move.
+- A Hubitat poll with an empty rooms list no longer unplaces Z-Wave devices: their places and
+  room hints are kept, and one warning is logged until rooms return.

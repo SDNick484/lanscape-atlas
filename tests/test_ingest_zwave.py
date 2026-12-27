@@ -470,6 +470,135 @@ def test_rooms_upserted(ing: Ingestor, db: sqlite3.Connection, clock: FixedClock
     ]
 
 
+# ------------------------------------------------------------------ empty rooms list
+
+ROOM_WARNING = "poll lists no Hubitat rooms"
+
+
+def no_rooms_poll(at: datetime, **kwargs: Any) -> HubitatPoll:
+    """A poll whose rooms list is empty, as a restarting hub may answer: devices are good."""
+    return replace(make_poll(at, **kwargs), rooms=(), room_of={})
+
+
+def room_warnings(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records if ROOM_WARNING in r.getMessage()]
+
+
+def placed_devices(db: sqlite3.Connection) -> dict[int, int | None]:
+    rows = db.execute(
+        "SELECT d.id, d.place_id FROM device d JOIN interface i ON i.device_id = d.id"
+        " WHERE i.kind = 'zwave' ORDER BY d.id"
+    )
+    return {int(r[0]): r[1] for r in rows}
+
+
+def batch_count(db: sqlite3.Connection) -> int:
+    return int(db.execute("SELECT count(*) FROM batch").fetchone()[0])
+
+
+def test_empty_rooms_keeps_placement_over_two_polls(
+    ing: Ingestor, svc: Service, db: sqlite3.Connection, clock: FixedClock
+):
+    ing.ingest_zwave(make_poll(T0))
+    with db:
+        place_id = db.execute("INSERT INTO place(name) VALUES ('Kitchen')").lastrowid
+    svc.map_hubitat_room("user", 1, place_id)
+    ing.ingest_zwave(make_poll(clock.advance(minutes=2)))
+    placed = placed_devices(db)
+    assert {d for d, p in placed.items() if p == place_id}, "room 1 should place devices"
+    batches = batch_count(db)
+
+    ing.ingest_zwave(no_rooms_poll(clock.advance(minutes=2)))
+    assert placed_devices(db) == placed
+    ing.ingest_zwave(no_rooms_poll(clock.advance(minutes=2)))  # the second such poll
+    assert placed_devices(db) == placed
+    assert batch_count(db) == batches  # no History batch for the empty rooms list
+
+
+def test_empty_rooms_keeps_room_hint(ing: Ingestor, db: sqlite3.Connection, clock: FixedClock):
+    ing.ingest_zwave(make_poll(T0))
+    assert json.loads(iface_of(db, 101)["hints"])["hubitat_room_id"] == "1"
+    ing.ingest_zwave(no_rooms_poll(clock.advance(minutes=2)))
+    hints = json.loads(iface_of(db, 101)["hints"])
+    assert hints == {"hubitat_name": "Light 1", "hubitat_room_id": "1"}
+
+
+def test_empty_rooms_still_ingests_state_samples_and_presence(
+    ing: Ingestor, db: sqlite3.Connection, clock: FixedClock
+):
+    ing.ingest_zwave(make_poll(T0))
+    t1 = clock.advance(minutes=2)
+    route = (1, 22, 24)
+    ing.ingest_zwave(
+        no_rooms_poll(t1, changes={101: {"route": route}, 102: {"node_state": "FAILED"}})
+    )
+    assert json.loads(state_of(db, 101)["route"]) == list(route)
+    assert samples_of(db, 101)[-1]["at"] == iso(t1)
+    assert state_of(db, 102)["node_state"] == "FAILED"
+    assert device_of(db, 101)["last_seen"] == iso(t1)
+    assert device_of(db, 102)["last_seen"] == iso(T0)  # not healthy: presence not bumped
+
+
+def test_poll_with_rooms_after_empty_applies_a_changed_room(
+    ing: Ingestor, svc: Service, db: sqlite3.Connection, clock: FixedClock
+):
+    ing.ingest_zwave(make_poll(T0))
+    with db:
+        place_a = db.execute("INSERT INTO place(name) VALUES ('Kitchen')").lastrowid
+        place_b = db.execute("INSERT INTO place(name) VALUES ('Den')").lastrowid
+    svc.map_hubitat_room("user", 1, place_a)
+    svc.map_hubitat_room("user", 2, place_b)
+    ing.ingest_zwave(make_poll(clock.advance(minutes=2)))
+    ing.ingest_zwave(no_rooms_poll(clock.advance(minutes=2)))
+    t3 = clock.advance(minutes=2)
+    base = make_poll(t3)
+    ing.ingest_zwave(replace(base, room_of={**base.room_of, 101: 2}))
+    assert placed_devices(db)[device_of(db, 101)["id"]] == place_b
+    assert json.loads(iface_of(db, 101)["hints"])["hubitat_room_id"] == "2"
+
+
+def test_device_missing_from_nonempty_rooms_is_unplaced(
+    ing: Ingestor, svc: Service, db: sqlite3.Connection, clock: FixedClock
+):
+    ing.ingest_zwave(make_poll(T0))
+    with db:
+        place_id = db.execute("INSERT INTO place(name) VALUES ('Kitchen')").lastrowid
+    svc.map_hubitat_room("user", 1, place_id)
+    ing.ingest_zwave(make_poll(clock.advance(minutes=2)))
+    assert placed_devices(db)[device_of(db, 101)["id"]] == place_id
+    t2 = clock.advance(minutes=2)
+    base = make_poll(t2)  # rooms still listed, but device 101 is in none of them
+    ing.ingest_zwave(replace(base, room_of={k: v for k, v in base.room_of.items() if k != 101}))
+    assert placed_devices(db)[device_of(db, 101)["id"]] is None
+    assert json.loads(iface_of(db, 101)["hints"]).get("hubitat_room_id") is None
+
+
+def test_first_poll_with_no_rooms_is_accepted(
+    ing: Ingestor, db: sqlite3.Connection, caplog: pytest.LogCaptureFixture
+):
+    result = ing.ingest_zwave(no_rooms_poll(T0))
+    assert result.created == 10
+    assert db.execute("SELECT count(*) FROM hubitat_room").fetchone()[0] == 0
+    assert room_warnings(caplog) == []  # nothing stored yet, so nothing is missing
+
+
+def test_empty_rooms_warns_once_and_again_after_rooms_return(
+    ing: Ingestor, clock: FixedClock, caplog: pytest.LogCaptureFixture
+):
+    ing.ingest_zwave(make_poll(T0))
+    caplog.set_level("WARNING")
+    for _ in range(3):
+        ing.ingest_zwave(no_rooms_poll(clock.advance(minutes=2)))
+    warnings = room_warnings(caplog)
+    assert len(warnings) == 1
+    assert "Room" not in warnings[0] and "Light" not in warnings[0]
+
+    ing.ingest_zwave(make_poll(clock.advance(minutes=2)))  # rooms come back
+    ing.ingest_zwave(no_rooms_poll(clock.advance(minutes=2)))  # a later outage
+    ing.ingest_zwave(no_rooms_poll(clock.advance(minutes=2)))
+    assert len(room_warnings(caplog)) == 2
+
+
 # ------------------------------------------------------------------ transaction
 
 
