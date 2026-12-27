@@ -188,7 +188,10 @@ PROBLEMS=0
 # Carried across the re-exec (reexec_if_updated): scripts older than this one stopped
 # the service before re-executing.
 STOPPED=${LANSCAPE_SETUP_STOPPED:-0}
-SCRIPT_PATH=$0
+# What this script is, taken before anything runs: when it is run from the checkout,
+# checkout_code replaces the file at $0 (this shell keeps reading the old one), so comparing
+# $0 afterwards would always find the new script already there (reexec_if_updated).
+SCRIPT_SUM=$(sha256sum "$0" 2>/dev/null | cut -d ' ' -f 1)
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
 # Settings (defaults; overridden by the env file).
@@ -1710,7 +1713,7 @@ reexec_if_updated() {
 	[ -z "${LANSCAPE_SETUP_REEXEC:-}" ] || return 0
 	new_script=$SRC/deploy/setup-alpine.sh
 	[ -f "$new_script" ] || return 0
-	if ! cmp -s "$SCRIPT_PATH" "$new_script"; then
+	if [ "$SCRIPT_SUM" != "$(sha256sum "$new_script" | cut -d ' ' -f 1)" ]; then
 		note "setup script updated in the checkout; continuing with the new version"
 		LANSCAPE_SETUP_REEXEC=1
 		LANSCAPE_SETUP_STOPPED=$STOPPED

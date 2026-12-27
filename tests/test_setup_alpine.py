@@ -1744,6 +1744,42 @@ def test_reexec_hands_over_whether_the_service_was_stopped(stopped: str, tmp_pat
     assert rc_calls(tmp_path) == []  # exec runs no EXIT trap: the new script owns the restart
 
 
+def test_a_run_from_the_checkout_hands_over_to_the_script_it_checked_out(tmp_path: Path) -> None:
+    """docs/deploy.md says to run the script from the checkout, which the checkout replaces.
+
+    Comparing the file at ``$0`` after that would compare the new script with itself, and the
+    old script would carry on installing the new code.
+    """
+    src = tmp_path / "harness"  # run_main puts the script that runs in here
+    script = src / "deploy" / "setup-alpine.sh"
+    new_script = tmp_path / "new-setup-alpine.sh"
+    new_script.write_text('#!/bin/sh\necho "NEW SCRIPT $*"\n')
+    # git replaces a changed file the same way: a new file under the old name.
+    checkout = f"cp '{new_script}' '{script}.new'; mv '{script}.new' '{script}'"
+    proc = run_upgrade(
+        tmp_path,
+        env=stateful_rc_service(tmp_path),
+        real=("reexec_if_updated",),
+        stub_extra={"checkout_code": checkout},
+        overrides=(f"SRC='{src}'",),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "NEW SCRIPT --env " in proc.stdout
+    assert "STEP check_config_after_checkout" not in proc.stdout  # the old script is gone
+
+
+def test_a_run_from_an_unchanged_checkout_carries_on(tmp_path: Path) -> None:
+    proc = run_upgrade(
+        tmp_path,
+        env=stateful_rc_service(tmp_path),
+        real=("reexec_if_updated",),
+        overrides=(f"SRC='{tmp_path / 'harness'}'",),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "setup script updated" not in proc.stdout
+    assert "STEP check_config_after_checkout" in proc.stdout
+
+
 def test_signal_after_the_stop_starts_the_service_again(tmp_path: Path) -> None:
     proc = run_upgrade(
         tmp_path,

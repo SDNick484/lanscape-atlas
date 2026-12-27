@@ -140,3 +140,7 @@ Everything on `main` so far, by build phase.
   pin move.
 - A Hubitat poll with an empty rooms list no longer unplaces Z-Wave devices: their places and
   room hints are kept, and one warning is logged until rooms return.
+- Installer: an upgrade run from the installed checkout
+  (`/opt/lanscape-atlas/src/deploy/setup-alpine.sh`) now continues with the setup script of the
+  version it checked out, as a run from a copy always did. Before, the older script installed the
+  newer code. The first upgrade to this version from the checkout still runs the older script.
