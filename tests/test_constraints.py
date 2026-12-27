@@ -77,3 +77,22 @@ def test_the_audit_job_checks_the_pinned_set() -> None:
 def test_smoke_script_installs_the_wheel_with_the_constraints() -> None:
     text = (ROOT / "scripts" / "smoke-wheel.sh").read_text()
     assert re.search(r'pip" install .*-c "\$constraints" "\$wheel"', text)
+
+
+# The ignore for the Pillow advisory has no fixed release to wait for, so it is limited by event:
+# it stays only while constraints.txt still pins the Pillow it was reviewed against.
+PILLOW_ADVISORY_IGNORE = "--ignore-vuln CVE-2026-137940"
+REVIEWED_PILLOW = Version("13.0.0")
+
+
+def test_the_pillow_advisory_ignore_ends_when_pillow_moves() -> None:
+    audit_ignores = (
+        PILLOW_ADVISORY_IGNORE in (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    )
+    pillow = pins().get("pillow")
+    moved = pillow != REVIEWED_PILLOW
+    assert not (audit_ignores and moved), (
+        f"constraints.txt now pins Pillow {pillow}, so the audit no longer needs the "
+        f"'{PILLOW_ADVISORY_IGNORE}' ignore in .github/workflows/ci.yml. Delete that ignore "
+        "and the comment above it."
+    )

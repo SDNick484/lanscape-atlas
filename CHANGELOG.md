@@ -131,3 +131,10 @@ Everything on `main` so far, by build phase.
   into fixtures: device names to `Light N`, room names to `Room A`, ids renumbered from 101.
 - Documentation: a Z-Wave (Hubitat) section in the README, a release-mode note for changing
   settings, and the `[hubitat]` configuration table.
+
+### Maintenance and fixes after phase 5
+
+- Floor plan uploads are read by the one Pillow decoder for their claimed format (PNG or JPEG),
+  so a file of another format is refused without running any other decoder. The `pip-audit` job
+  ignores CVE-2026-137940 (Pillow `ImageMath`, not used by the app) until a test sees the Pillow
+  pin move.
