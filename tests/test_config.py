@@ -548,3 +548,62 @@ def test_example_config_hubitat_is_optional_and_valid() -> None:
     text = (ROOT / "config.example.toml").read_text()
     assert "# [hubitat]" in text and "\n[hubitat]" not in text
     assert load_settings(ROOT / "config.example.toml", env={}).hubitat is None
+
+
+PIN = "0f" * 32
+PIN_COLONS = ":".join(["0F"] * 32)
+
+
+def _router(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "config.toml"
+    path.write_text("[router]\n" + body, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "value",
+    [PIN, PIN.upper(), PIN_COLONS, PIN_COLONS.lower(), f"  {PIN}  "],
+    ids=["plain", "upper", "colons-upper", "colons-lower", "spaces"],
+)
+def test_router_tls_sha256_spellings(tmp_path: Path, value: str) -> None:
+    path = _router(tmp_path, f'host = "192.0.2.1"\ntls_sha256 = "{value}"\n')
+    router = load_settings(path, env={}).router
+    assert router is not None and router.tls_sha256 == PIN
+
+
+@pytest.mark.parametrize("body", ["", 'tls_sha256 = ""\n'], ids=["absent", "empty"])
+def test_router_tls_sha256_unset(tmp_path: Path, body: str) -> None:
+    router = load_settings(_router(tmp_path, 'host = "192.0.2.1"\n' + body), env={}).router
+    assert router is not None and router.tls_sha256 is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        PIN[:-1],
+        PIN + "0",
+        "zz" * 32,
+        PIN_COLONS.replace(":", "-"),
+        PIN[:2] + ":" + PIN[2:],  # colons between every pair, or none
+        PIN_COLONS + ":",
+        f"SHA256={PIN}",
+    ],
+)
+@pytest.mark.parametrize("host", ["192.0.2.1", ""], ids=["on", "off"])
+def test_router_tls_sha256_malformed(tmp_path: Path, value: str, host: str) -> None:
+    path = _router(tmp_path, f'host = "{host}"\ntls_sha256 = "{value}"\n')
+    with pytest.raises(ValueError, match=re.escape("router.tls_sha256")) as ei:
+        load_settings(path, env={})
+    assert value not in str(ei.value)
+
+
+def test_router_tls_sha256_needs_ssl(tmp_path: Path) -> None:
+    path = _router(tmp_path, f'host = "192.0.2.1"\nuse_ssl = false\ntls_sha256 = "{PIN}"\n')
+    with pytest.raises(ValueError, match=re.escape("router.tls_sha256")) as ei:
+        load_settings(path, env={})
+    assert "router.use_ssl" in str(ei.value)
+
+
+def test_router_tls_sha256_is_a_known_key(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    load_settings(_router(tmp_path, f'host = "192.0.2.1"\ntls_sha256 = "{PIN}"\n'), env={})
+    assert "unknown key" not in caplog.text

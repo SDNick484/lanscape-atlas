@@ -152,3 +152,7 @@ Everything on `main` so far, by build phase.
   online when the router says so, even with no IP address or AiMesh node, so expect a few more
   online devices, mostly wired ones. A router that returns no client list at all is now a failed
   run on the Status page, not an empty network.
+- The router's certificate can be pinned: `[router] tls_sha256` (`ROUTER_TLS_SHA256` in
+  `setup.env`), read with the new `lanscape-atlas router-fingerprint`. With it set, the admin
+  password is sent only to the router that presents that certificate. Without it nothing
+  changes, except one warning at startup that the certificate is not checked.

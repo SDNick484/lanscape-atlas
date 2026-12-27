@@ -152,6 +152,28 @@ def update_oui() -> Path:
     return dest
 
 
+def router_fingerprint() -> int:
+    """Print the certificate fingerprint of the configured router, for router.tls_sha256."""
+    import asyncio
+
+    from lanscape_atlas.collectors.asusrouter import async_fetch_fingerprint
+
+    try:
+        router = load_settings().router
+        if router is None:
+            raise ValueError("no router is configured: [router] host is empty")
+        if not router.use_ssl:
+            raise ValueError("router.use_ssl is false, so there is no certificate to read")
+        digest = asyncio.run(async_fetch_fingerprint(router.host))
+    except (OSError, ValueError) as exc:
+        reason = str(exc) or "timed out"  # TimeoutError has no message
+        print(f"lanscape-atlas: router-fingerprint failed: {reason}", file=sys.stderr)
+        return 1
+    # As browsers show it, so the two can be compared; the setting takes it as printed.
+    print(":".join(digest[n : n + 2] for n in range(0, len(digest), 2)).upper())
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="lanscape-atlas")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -162,6 +184,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", help="bind address (default: bind_host from config)")
     p.add_argument("--port", type=int, help="bind port (default: bind_port from config)")
     sub.add_parser("update-oui", help="download the IEEE OUI vendor list")
+    sub.add_parser(
+        "router-fingerprint",
+        help="print the SHA-256 of the router's certificate (TLS handshake only, no login)",
+    )
     p = sub.add_parser(
         "backup", help="archive the database and floor plan images (safe while serving)"
     )
@@ -224,6 +250,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"lanscape-atlas: update-oui failed: {exc}", file=sys.stderr)
             return 1
         return 0
+    if args.command == "router-fingerprint":
+        return router_fingerprint()
     if args.command == "serve":
         try:
             serve(args.host, args.port)

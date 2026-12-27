@@ -25,10 +25,19 @@ the router's database of known clients. The library raises nothing when the rout
 neither: it returns an empty dict, so ``collect`` treats a list with no clients at all as a
 failed read. A list where every client is offline is a valid run. That is also what the
 library returns when only the database hook is answered, and the two cannot be told apart.
+
+The library does not verify the router's certificate. With ``[router] tls_sha256`` set, the
+session's connector accepts only the certificate with that SHA-256 fingerprint, and checks it
+on each new connection, after the TLS handshake and before anything is sent. The library's
+fallback to plain HTTP (off by default) is switched off as well, so a closed HTTPS port
+cannot get the password sent unencrypted.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import ssl
 from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -49,6 +58,11 @@ SOURCE = "asusrouter"
 
 _KINDS = {"wired": "ethernet", "wireless": "wifi"}
 _BANDS = {"2g": "2.4", "5g": "5", "6g": "6"}
+
+PIN_MISMATCH = (
+    "asusrouter: the router's certificate does not match the pinned one (router.tls_sha256)."
+    " Nothing was sent to it. Run `lanscape-atlas router-fingerprint` to see what it presents."
+)
 
 
 def _norm_mac(raw: Any) -> str | None:
@@ -93,8 +107,48 @@ def client_to_observation(client: ARClient, seen_at: datetime) -> Observation | 
     )
 
 
-def _new_session(timeout_s: float) -> aiohttp.ClientSession:
-    return aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_s))
+def _new_session(timeout_s: float, tls_sha256: str | None = None) -> aiohttp.ClientSession:
+    # The library asks for no verification on each request (ssl=False), which leaves the
+    # connector's fingerprint in force.
+    connector = None
+    if tls_sha256:
+        connector = aiohttp.TCPConnector(ssl=aiohttp.Fingerprint(bytes.fromhex(tls_sha256)))
+    return aiohttp.ClientSession(
+        connector=connector, timeout=aiohttp.ClientTimeout(total=timeout_s)
+    )
+
+
+def _is_pin_mismatch(ex: BaseException | None) -> bool:
+    """Whether ``aiohttp.ServerFingerprintMismatch`` is in the chain (the library wraps it)."""
+    seen: set[int] = set()
+    while ex is not None and id(ex) not in seen:
+        if isinstance(ex, aiohttp.ServerFingerprintMismatch):
+            return True
+        seen.add(id(ex))
+        ex = ex.__cause__ or ex.__context__
+    return False
+
+
+async def async_fetch_fingerprint(host: str, timeout_s: float = 10) -> str:
+    """The SHA-256 fingerprint (hex) of the certificate the router's HTTPS port presents.
+
+    Only the TLS handshake is made, without verification: no HTTP request, no credentials.
+    The port is the one the library uses for ``use_ssl`` when it is given none.
+    """
+    from asusrouter.const import DEFAULT_PORT_HTTPS
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE  # reading the certificate is the whole point
+    async with asyncio.timeout(timeout_s):
+        _, writer = await asyncio.open_connection(
+            host.removeprefix("[").removesuffix("]"), DEFAULT_PORT_HTTPS, ssl=context
+        )
+    try:
+        der = writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
+    finally:
+        writer.transport.abort()  # nothing to flush, and no wait for the router's goodbye
+    return hashlib.sha256(der).hexdigest()
 
 
 class AsusRouterCollector:
@@ -118,13 +172,20 @@ class AsusRouterCollector:
         except ImportError as ex:
             raise CollectorError(f"asusrouter library unavailable: {ex}"[:300]) from None
         s = self._settings
-        session = _new_session(self.timeout_s)
+        session = _new_session(self.timeout_s, s.tls_sha256)
+        pinned: dict[str, Any] = {}
+        if s.tls_sha256:
+            from asusrouter.config.connection import ARConnectionConfigKey as Key
+
+            # Never plain HTTP when pinned, whatever a later release makes the default.
+            pinned["connection_config"] = {Key.ALLOW_FALLBACK: False, Key.STRICT_SSL: True}
         router = AsusRouter(
             hostname=s.host,
             username=s.username,
             password=s.password,
             use_ssl=s.use_ssl,
             session=session,
+            **pinned,
         )
         try:
             if not await router.async_connect():
@@ -150,6 +211,8 @@ class AsusRouterCollector:
         except CollectorError:
             raise
         except Exception as ex:
+            if _is_pin_mismatch(ex):
+                raise CollectorError(PIN_MISMATCH) from None
             msg = self._redact(str(ex))
             raise CollectorError(f"asusrouter: {type(ex).__name__}: {msg}"[:300]) from None
         finally:

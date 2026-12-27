@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import re
 import socket
+import ssl
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +16,8 @@ import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.abc import AbstractResolver, ResolveResult
+from asusrouter.config.connection import CONNECTION_CONFIG_DEFAULT, ARConnectionConfigKey
+from asusrouter.connection import Connection
 from asusrouter.modules.clients import (
     ARClient,
     ARClientConnection,
@@ -25,10 +28,12 @@ from asusrouter.modules.common.connection import ARConnectionType
 from asusrouter.modules.wifi import ARWiFiFrequency
 from asusrouter.tools.identifiers import IpAddress, MacAddress
 
+from helpers.tls import RecordingServer, server_context
 from lanscape_atlas.collectors import asusrouter as mod
+from lanscape_atlas.collectors import build_collectors
 from lanscape_atlas.collectors.asusrouter import AsusRouterCollector, client_to_observation
 from lanscape_atlas.collectors.base import CollectorError
-from lanscape_atlas.config import RouterSettings
+from lanscape_atlas.config import CollectorSettings, RouterSettings, Settings
 
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
 FIX = json.loads((Path(__file__).parent / "fixtures" / "asus_clients.json").read_text())
@@ -199,7 +204,7 @@ def install_fake(
 
     # collect() imports the library at call time, so the patch goes on the library module.
     monkeypatch.setattr("asusrouter.AsusRouter", FakeRouter)
-    monkeypatch.setattr(mod, "_new_session", lambda timeout_s: _mk(state))
+    monkeypatch.setattr(mod, "_new_session", lambda timeout_s, tls_sha256=None: _mk(state))
     return state
 
 
@@ -330,9 +335,12 @@ class FakeRouterServer:
 
 
 class LoopbackResolver(AbstractResolver):
-    """Send every host name to the test server, whose port the library cannot be told."""
+    """Send every host name to a test server, whose port the library cannot be told.
 
-    def __init__(self, port: int) -> None:
+    Given a table, the port the library asked for chooses the server.
+    """
+
+    def __init__(self, port: int | dict[int, int]) -> None:
         self.port = port
 
     async def resolve(
@@ -342,7 +350,7 @@ class LoopbackResolver(AbstractResolver):
             ResolveResult(
                 hostname=host,
                 host="127.0.0.1",
-                port=self.port,
+                port=self.port if isinstance(self.port, int) else self.port[port],
                 family=socket.AF_INET,
                 proto=0,
                 flags=0,
@@ -370,7 +378,7 @@ def serve(monkeypatch: pytest.MonkeyPatch) -> Serve:
             monkeypatch.setattr(
                 mod,
                 "_new_session",
-                lambda timeout_s: aiohttp.ClientSession(
+                lambda timeout_s, tls_sha256=None: aiohttp.ClientSession(
                     connector=aiohttp.TCPConnector(resolver=LoopbackResolver(port)),
                     timeout=aiohttp.ClientTimeout(total=timeout_s),
                 ),
@@ -442,3 +450,180 @@ async def test_router_without_the_client_hook_is_an_error(serve: Serve) -> None:
             await AsusRouterCollector(LOOPBACK, timeout_s=10).collect()
     assert "get_clientlist" in router.hooks_read
     assert_one_login_then_one_logout(router)
+
+
+# --- the pinned certificate, through the real library over TLS on loopback -----------------
+
+PINNED_HOST = "router.example.com"
+Ports = Callable[[dict[int, int]], None]
+
+
+def pinned(sha256: str, **kw: Any) -> RouterSettings:
+    return RouterSettings(
+        host=PINNED_HOST, username="admin", password="s3cret-pw", tls_sha256=sha256, **kw
+    )
+
+
+@pytest.fixture
+def ports(monkeypatch: pytest.MonkeyPatch) -> Iterator[Ports]:
+    """Route the library's ports (8443, 80) to test servers; _new_session stays the real one.
+
+    Also fails the test if the library makes a session of its own, which would have no pin.
+    """
+    own_sessions: list[str] = []
+
+    def create_session(self: Connection) -> aiohttp.ClientSession:
+        own_sessions.append("created")
+        raise AssertionError("the library made a session of its own")
+
+    monkeypatch.setattr(Connection, "_create_session", create_session)
+    real = aiohttp.TCPConnector
+
+    def route(table: dict[int, int]) -> None:
+        class Routed(real):  # type: ignore[misc, valid-type]
+            def __init__(self, **kw: Any) -> None:
+                super().__init__(resolver=LoopbackResolver(table), **kw)
+
+        monkeypatch.setattr(aiohttp, "TCPConnector", Routed)
+
+    yield route
+    assert not own_sessions
+
+
+@asynccontextmanager
+async def tls_router(
+    router: FakeRouterServer, context: ssl.SSLContext, **middleware: Any
+) -> AsyncIterator[int]:
+    """The fake router over HTTPS; one request to a connection, so each one handshakes."""
+
+    async def handle(request: web.Request) -> web.Response:
+        response = await router.handle(request)
+        response.force_close()
+        if "after_request" in middleware:
+            middleware["after_request"](router)
+        return response
+
+    app = web.Application()
+    app.router.add_route("*", "/{tail:.*}", handle)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, "127.0.0.1", 0, ssl_context=context).start()
+        yield runner.addresses[0][1]
+    finally:
+        await runner.cleanup()
+
+
+async def test_right_pin_collects(ports: Ports, tmp_path: Path) -> None:
+    context, sha256 = server_context(tmp_path)
+    router = FakeRouterServer(FIX["hooks"])
+    async with tls_router(router, context) as port:
+        ports({8443: port})
+        obs = await AsusRouterCollector(pinned(sha256), timeout_s=10).collect()
+    assert len(obs) == 4
+    assert_one_login_then_one_logout(router)
+
+
+async def test_wrong_pin_sends_nothing(ports: Ports, tmp_path: Path) -> None:
+    context, _ = server_context(tmp_path)
+    _, other = server_context(tmp_path, "other")
+    async with RecordingServer(context) as server:
+        ports({8443: server.port})
+        with pytest.raises(CollectorError) as ei:
+            await AsusRouterCollector(pinned(other), timeout_s=10).collect()
+    assert str(ei.value) == mod.PIN_MISMATCH
+    assert "does not match" in str(ei.value) and "router-fingerprint" in str(ei.value)
+    assert "s3cret-pw" not in str(ei.value) and ei.value.__cause__ is None
+    # The handshake happened, so the check really ran; not one byte of HTTP followed.
+    assert server.connections >= 1
+    assert server.received == b""
+
+
+@pytest.mark.parametrize("genuine_requests", ["login-only", "all-but-logout"])
+async def test_certificate_that_changes_during_a_run_gets_nothing_more(
+    genuine_requests: str, ports: Ports, tmp_path: Path
+) -> None:
+    """Someone takes over the address mid-run: no later request, the logout included, is sent."""
+    context, sha256 = server_context(tmp_path)
+    impostor, _ = server_context(tmp_path, "impostor")
+    counting = FakeRouterServer(FIX["hooks"])
+    async with tls_router(counting, context) as port:
+        ports({8443: port})
+        await AsusRouterCollector(pinned(sha256), timeout_s=10).collect()
+    limit = 1 if genuine_requests == "login-only" else len(counting.paths) - 1
+
+    taken_over: list[str] = []
+    handshakes: list[str] = []
+
+    def take_over(router: FakeRouterServer) -> None:
+        if len(router.paths) >= limit:
+            taken_over.append("yes")
+
+    def choose(obj: ssl.SSLObject, name: str, ctx: ssl.SSLContext) -> None:
+        if taken_over:
+            handshakes.append(name)
+            obj.context = impostor
+
+    context.sni_callback = choose  # type: ignore[assignment]
+    router = FakeRouterServer(FIX["hooks"])
+    async with tls_router(router, context, after_request=take_over) as port:
+        ports({8443: port})
+        collector = AsusRouterCollector(pinned(sha256), timeout_s=10)
+        if genuine_requests == "login-only":
+            with pytest.raises(CollectorError) as ei:
+                await collector.collect()
+            assert "s3cret-pw" not in str(ei.value)
+        else:  # only the logout is refused, which does not spoil the run
+            assert len(await collector.collect()) == 4
+    assert handshakes, "the impostor was never asked: this test proved nothing"
+    assert len(router.paths) == limit
+    assert "/Logout.asp" not in router.paths
+
+
+async def test_pinned_never_falls_back_to_plain_http(
+    ports: Ports, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A closed HTTPS port must not move the login to port 80, even if the library's default did."""
+    monkeypatch.setitem(CONNECTION_CONFIG_DEFAULT, ARConnectionConfigKey.ALLOW_FALLBACK, True)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+    async with RecordingServer() as plain:
+        ports({8443: closed, 80: plain.port})
+        with pytest.raises(CollectorError, match="Cannot connect"):
+            await AsusRouterCollector(pinned("ab" * 32), timeout_s=10).collect()
+    assert plain.connections == 0 and plain.received == b""
+
+
+async def test_fetch_fingerprint_is_a_handshake_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    context, sha256 = server_context(tmp_path)
+    async with RecordingServer(context) as server:
+        monkeypatch.setattr("asusrouter.const.DEFAULT_PORT_HTTPS", server.port)
+        assert await mod.async_fetch_fingerprint("127.0.0.1", timeout_s=10) == sha256
+    assert server.connections == 1 and server.received == b""
+
+
+@pytest.mark.parametrize(
+    ("settings", "warned"),
+    [
+        (RouterSettings("192.0.2.1", "admin", "s3cret-pw"), True),
+        (RouterSettings("192.0.2.1", "admin", "s3cret-pw", tls_sha256="ab" * 32), False),
+        (RouterSettings("192.0.2.1", "admin", "s3cret-pw", use_ssl=False), False),
+    ],
+    ids=["unpinned", "pinned", "plain-http"],
+)
+def test_startup_warns_once_about_an_unchecked_certificate(
+    settings: RouterSettings, warned: bool, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    app = Settings(
+        data_dir=tmp_path,
+        router=settings,
+        collectors={"asusrouter": CollectorSettings(True, 120, None, 30)},
+    )
+    assert len(build_collectors(app, None)) == 1  # type: ignore[arg-type]
+    lines = [r.getMessage() for r in caplog.records if "certificate is not checked" in r.message]
+    assert len(lines) == (1 if warned else 0)
+    if warned:
+        assert "router.tls_sha256" in lines[0] and "s3cret-pw" not in lines[0]
