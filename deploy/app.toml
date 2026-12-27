@@ -28,6 +28,8 @@ ignore_paths = [
     "CLAUDE.md",
     "README.md",
     "deploy/esphome",
+    "deploy/rehearse-lib.sh",
+    "deploy/rehearse-upgrade.sh",
     "deploy/rehearse.sh",
     "deploy/setup-alpine.sh",
     "deploy/setup.env.example",
