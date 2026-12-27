@@ -28,6 +28,7 @@ ignore_paths = [
     "CLAUDE.md",
     "README.md",
     "deploy/esphome",
+    "deploy/overrides.example.toml",
     "deploy/rehearse-lib.sh",
     "deploy/rehearse-upgrade.sh",
     "deploy/rehearse.sh",

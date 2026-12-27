@@ -7,6 +7,7 @@ config.example.toml) and ``--dry-run`` (inspect and report, change nothing).
 
 from __future__ import annotations
 
+import ast
 import grp
 import hashlib
 import json
@@ -25,10 +26,12 @@ import tomllib
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from lanscape_atlas import config as app_config
 from lanscape_atlas.backup import create_backup
 from lanscape_atlas.config import load_settings
 
@@ -577,7 +580,7 @@ def assert_no_secrets(proc: subprocess.CompletedProcess[str], *extra: str) -> No
 
 
 def listed(output: str, key: str, env_key: str | None) -> bool:
-    hint = f"({env_key})" if env_key else "(no setup.env key)"
+    hint = f"({env_key})" if env_key else "(no setup.env key: set it in overrides.toml)"
     return re.search(rf"^\s*{re.escape(key)}\s+{re.escape(hint)}$", output, re.M) is not None
 
 
@@ -1136,6 +1139,7 @@ def test_main_flow_does_network_and_build_steps_before_stopping_the_service() ->
         "check_config_after_checkout",
         "check_restore",  # --restore: the code must be able to open the backup
         "build_wheels",  # pip downloads and builds
+        "check_new_config",  # the new code loads the new config.toml
         "stop_service",
         "restore_data",  # --restore: the installed code restores, then the older is installed
         "install_app",
@@ -1366,6 +1370,7 @@ STEPS = [
     "check_config_after_checkout",
     "check_restore",
     "build_wheels",
+    "check_new_config",
     "stop_service",
     "restore_data",
     "install_app",
@@ -3269,7 +3274,7 @@ def test_an_upgrade_still_renders_config(tmp_path: Path) -> None:
 
 
 def test_config_check_script_copes_with_an_older_settings_class(tmp_path: Path) -> None:
-    body = function_body("write_config")
+    body = function_body("app_loads")
     assert 'getattr(s, "observation_retention_days"' in body
 
 
@@ -3601,5 +3606,653 @@ def test_release_mode_runs_the_release_python() -> None:
     run_as = function_body("run_as_service_user")
     assert "'$(app_python)' -m lanscape_atlas $1" in run_as  # never the release's console script
     assert '"$PREFIX/current/venv/bin/python"' in function_body("app_python")
-    assert "'$(app_python)' -I '$check_py'" in function_body("write_config")
+    assert 'app_loads "$(app_python)"' in function_body("write_config")
+    assert "'$1' -I '$check_py'" in function_body("app_loads")
     assert '"$PREFIX/current/config.example.toml"' in function_body("config_example")
+
+
+# ------------------------------------------------------------------ overrides.toml
+#
+# /etc/lanscape-atlas/overrides.toml holds the settings that have no setup.env key.
+# ``--overrides FILE`` (internal) reads FILE instead; the stubbed main sequence sets
+# OVERRIDES_FILE. The owner must be the user running the script, which is root on a host.
+
+LEAK = "leak-me-918273"  # stands for a value: it must never be printed
+ASUS_CRON_NOTE = "ASUSROUTER_INTERVAL_S is not used"
+OVERRIDES = """\
+presence_grace_min = 20
+history_retention_days = 0
+
+[bluetooth]
+flush_s = 45
+
+[notify]
+hold_min = 7
+timeout_s = 2.5
+
+[hubitat]
+retention_days = 9
+
+[collectors.mdns]
+enabled = false
+timeout_s = 25
+"""
+
+
+def write_overrides(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "overrides.toml"
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o600)
+    return path
+
+
+def render_with(
+    shell: list[str], tmp_path: Path, text: str | None, data: dict[str, str] = BASE_ENV
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    out = tmp_path / "config.toml"
+    path = tmp_path / "overrides.toml" if text is None else write_overrides(tmp_path, text)
+    env_file = str(write_env(tmp_path, {"API_TOKEN": TOKEN, **data}))
+    return run(shell, "--env", env_file, "--overrides", str(path), "--render-config", str(out)), out
+
+
+def setup_env_keys() -> dict[str, str]:
+    """SETUP_ENV_KEYS, read out of the script."""
+    match = re.search(r"^SETUP_ENV_KEYS = (\{.*?^\})$", SCRIPT.read_text(), re.M | re.S)
+    assert match is not None
+    keys = ast.literal_eval(match.group(1))
+    assert isinstance(keys, dict)
+    return keys
+
+
+def dotted(table: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in table.items():
+        if isinstance(value, dict):
+            out.update(dotted(value, f"{prefix}{key}."))
+        else:
+            out[f"{prefix}{key}"] = value
+    return out
+
+
+def example_settings() -> dict[str, Any]:
+    """Every setting in config.example.toml, the commented-out ones included."""
+    lines = []
+    for line in (ROOT / "config.example.toml").read_text(encoding="utf-8").splitlines():
+        bare = re.sub(r"^#\s*", "", line)
+        try:
+            tomllib.loads(bare)
+        except tomllib.TOMLDecodeError:
+            continue  # prose
+        lines.append(bare)
+    return dotted(tomllib.loads("\n".join(lines)))
+
+
+def as_toml(settings: dict[str, Any]) -> str:
+    # Dotted keys, so no table headers are needed; JSON writes these types as TOML does.
+    return "".join(f"{key} = {json.dumps(value)}\n" for key, value in settings.items())
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("on", [False, True], ids=["tables-off", "tables-on"])
+def test_overrides_render_each_kind_of_setting(shell: list[str], on: bool, tmp_path: Path) -> None:
+    extra = {"NOTIFY_URL": NOTIFY_URL, "HUBITAT_URL": HUBITAT_URL} if on else {}
+    proc, out = render_with(shell, tmp_path, OVERRIDES, {**BASE_ENV, **extra})
+    assert proc.returncode == 0, proc.stderr
+    got = dotted(tomllib.loads(out.read_text()))
+    for key, value in dotted(tomllib.loads(OVERRIDES)).items():
+        assert got[key] == value, key
+    assert "# How long History keeps a change" in out.read_text()  # the comments survive
+    settings = load_settings(out, env={})
+    assert settings.presence_grace_min == 20 and settings.history_retention_days == 0
+    assert settings.mobile_presence_grace_min is None  # still derived
+    assert settings.bluetooth.flush_s == 45 and settings.bluetooth.snapshot_s == 30
+    assert settings.collectors["mdns"].enabled is False
+    assert settings.collectors["mdns"].timeout_s == 25
+    assert settings.collectors["mdns"].interval_s == 60
+    if on:
+        assert settings.notify is not None and settings.notify.url == NOTIFY_URL
+        assert settings.notify.hold_min == 7 and settings.notify.timeout_s == 2.5
+        assert settings.hubitat is not None and settings.hubitat.retention_days == 9
+    else:  # the setting is kept for later, and turns nothing on
+        assert settings.notify is None and settings.hubitat is None
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize(
+    ("name", "key", "value"),
+    [
+        ("arp", "cron", "5 * * * *"),
+        ("asusrouter", "cron", "5 * * * *"),
+        ("hubitat", "cron", "5 * * * *"),
+        ("nmap_light", "interval_s", 86400),
+    ],
+)
+def test_overrides_cron_replaces_interval_and_the_reverse(
+    shell: list[str], name: str, key: str, value: str | int, tmp_path: Path
+) -> None:
+    text = f"[collectors.{name}]\n{key} = {json.dumps(value)}\n"
+    proc, out = render_with(shell, tmp_path, text, {**BASE_ENV, "HUBITAT_URL": HUBITAT_URL})
+    assert proc.returncode == 0, proc.stderr
+    table = tomllib.loads(out.read_text())["collectors"][name]
+    other = {"cron": "interval_s", "interval_s": "cron"}[key]
+    assert table[key] == value and other not in table
+    collector = load_settings(out, env={}).collectors[name]
+    assert getattr(collector, key) == value and getattr(collector, other) is None
+    assert (ASUS_CRON_NOTE in proc.stdout) == (name == "asusrouter")
+
+
+def test_every_example_setting_can_be_set_by_setup_env_or_overrides(tmp_path: Path) -> None:
+    """Derived from config.example.toml and SETUP_ENV_KEYS, so a new setting cannot be missed."""
+    settings = example_settings()
+    controlled = setup_env_keys()
+    assert controlled.keys() <= settings.keys()
+    # What the app knows is in the example: otherwise the overrides file could not set it.
+    known = {key for key in app_config._TOP_KEYS if key not in app_config._TABLE_KEYS}
+    known -= {"collectors"}
+    for table, keys in app_config._TABLE_KEYS.items():
+        known |= {f"{table}.{key}" for key in keys}
+    in_collectors = {key for key in settings if key.startswith("collectors.")}
+    assert settings.keys() - in_collectors == known
+    assert {key.split(".")[1] for key in in_collectors} == set(app_config.default_collectors())
+
+    changed: dict[str, Any] = {}
+    for key, value in settings.items():
+        if key in controlled or key == "data_dir":
+            continue
+        if isinstance(value, bool):
+            changed[key] = not value
+        elif isinstance(value, int):
+            changed[key] = value + 1
+        else:
+            assert key.endswith(".cron"), f"{key}: give this test a changed value for it"
+            changed[key] = "5 4 * * *"
+    assert len(changed) > 20
+    proc, out = render_with(["sh"], tmp_path, as_toml(changed))
+    assert proc.returncode == 0, proc.stderr
+    got = dotted(tomllib.loads(out.read_text()))
+    assert {key: got.get(key) for key in changed} == changed
+    load_settings(out, env={})
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_overrides_refuse_every_key_that_setup_env_controls(
+    shell: list[str], tmp_path: Path
+) -> None:
+    settings = example_settings()
+    controlled = setup_env_keys()
+    proc, out = render_with(shell, tmp_path, as_toml(dict.fromkeys(controlled, LEAK)))
+    assert proc.returncode == 1 and not out.exists()
+    for key, env_key in controlled.items():
+        assert key in settings
+        assert f"    {key}: set {env_key} in setup.env instead\n" in proc.stderr
+    assert "overrides.toml was refused" in proc.stderr
+    assert LEAK not in proc.stdout + proc.stderr
+
+
+REFUSED = {
+    "data_dir": (f'data_dir = "/{LEAK}"', "data_dir: fixed by this script"),
+    "unknown_key": (f'presence_grace = "{LEAK}"', "presence_grace: config.example.toml has no"),
+    "unknown_in_table": (f'[bluetooth]\nflush = "{LEAK}"', "bluetooth.flush: config.example"),
+    "unknown_table": (f'[extra]\nkey = "{LEAK}"', "extra.key: config.example.toml has no"),
+    "unknown_empty_table": ("[extra]", "extra: config.example.toml has no"),
+    "unknown_collector": ("[collectors.ping]\ncron = '5 * * * *'", "collectors.ping.cron: config"),
+    "cron_outside_collectors": (f'cron = "{LEAK}"', "cron: config.example.toml has no"),
+    "value_for_a_table": (f'bluetooth = "{LEAK}"', "bluetooth: config.example.toml has no"),
+    "table_for_a_value": (
+        f'[presence_grace_min]\na = "{LEAK}"',
+        "presence_grace_min.a: config.example.toml has no",
+    ),
+    "empty_table_for_a_value": ("presence_grace_min = {}", "presence_grace_min: no setting takes"),
+    "quoted_dotted_key": ('"bluetooth.flush_s" = 918273', '"bluetooth.flush_s": config.example'),
+    "date": ("presence_grace_min = 1987-06-05", "presence_grace_min: no setting takes"),
+    "not_a_number": ("notify.timeout_s = nan", "notify.timeout_s: no setting takes"),
+    "both_schedules": (
+        "[collectors.arp]\ninterval_s = 918273\ncron = '5 * * * *'",
+        "collectors.arp.cron and collectors.arp.interval_s: use one, not both",
+    ),
+    "not_toml": (f'presence_grace_min = 20\nhistory = "{LEAK}', "it is not valid TOML"),
+    # tomllib's own message quotes the key here: only the line number may be repeated.
+    "message_that_quotes": (f"\nx = {{ {LEAK} = 1, {LEAK} = 2 }}", "it is not valid TOML (line 2)"),
+}
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("case", sorted(REFUSED))
+def test_overrides_refusals_name_the_key_and_never_a_value(
+    shell: list[str], case: str, tmp_path: Path
+) -> None:
+    text, needle = REFUSED[case]
+    proc, out = render_with(shell, tmp_path, text + "\n")
+    assert proc.returncode == 1 and not out.exists()
+    assert needle in proc.stderr
+    assert "Traceback" not in proc.stderr
+    for value in (LEAK, "918273", "1987", "5 * * * *"):
+        assert value not in proc.stdout + proc.stderr
+
+
+def test_tomllib_does_quote_the_file_in_the_case_above() -> None:
+    with pytest.raises(tomllib.TOMLDecodeError, match=LEAK):
+        tomllib.loads(REFUSED["message_that_quotes"][0])
+
+
+def test_overrides_list_every_problem_at_once(tmp_path: Path) -> None:
+    proc, _ = render_with(["sh"], tmp_path, "nope = 1\nbind_port = 1\npresence_grace_min = 20\n")
+    assert "nope: " in proc.stderr and "bind_port: set BIND_PORT" in proc.stderr
+    assert "presence_grace_min" not in proc.stderr
+
+
+def test_overrides_that_are_not_utf8_are_refused(tmp_path: Path) -> None:
+    write_overrides(tmp_path, "").write_bytes(b'x = "\xff' + LEAK.encode() + b'"\n')
+    proc, out = render_with(["sh"], tmp_path, None)
+    assert proc.returncode == 1 and not out.exists()
+    assert "not UTF-8" in proc.stderr and LEAK not in proc.stderr
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize(
+    ("kind", "needle"),
+    [
+        ("symlink", "it is a symbolic link"),
+        ("dangling", "it is a symbolic link"),
+        ("directory", "it is not a regular file"),
+        ("fifo", "it is not a regular file"),
+        ("group", "it can be written by group or others (mode 0620)"),
+        ("others", "it can be written by group or others (mode 0602)"),
+    ],
+)
+def test_overrides_file_that_others_control_is_refused(
+    shell: list[str], kind: str, needle: str, tmp_path: Path
+) -> None:
+    path = tmp_path / "overrides.toml"
+    if kind == "symlink":
+        path.symlink_to(write_overrides(tmp_path, "").rename(tmp_path / "elsewhere.toml"))
+    elif kind == "dangling":
+        path.symlink_to(tmp_path / "nowhere.toml")
+    elif kind == "directory":
+        path.mkdir(mode=0o700)
+    elif kind == "fifo":
+        os.mkfifo(path, 0o600)
+    else:
+        write_overrides(tmp_path, f'presence_grace_min = "{LEAK}"\n')
+        path.chmod(0o620 if kind == "group" else 0o602)
+    proc, out = render_with(shell, tmp_path, None)
+    assert proc.returncode == 1 and not out.exists()
+    assert needle in proc.stderr and LEAK not in proc.stderr
+
+
+def test_overrides_of_another_owner_are_refused(tmp_path: Path) -> None:
+    # Tests cannot chown (they do not run as root), so this copy of the script believes it
+    # runs as somebody else than the owner of the file.
+    script = tmp_path / "other" / "deploy" / "setup-alpine.sh"
+    script.parent.mkdir(parents=True)
+    shutil.copy(ROOT / "config.example.toml", script.parent.parent)
+    check = "if st.st_uid != os.geteuid():  # root"
+    text = SCRIPT.read_text()
+    assert text.count(check) == 1
+    script.write_text(text.replace(check, "if st.st_uid != os.geteuid() + 1:  # root"))
+    path = write_overrides(tmp_path, f'presence_grace_min = "{LEAK}"\n')
+    args = ["--env", str(write_env(tmp_path, BASE_ENV)), "--overrides", str(path)]
+    proc = run(["sh"], *args, "--render-config", str(tmp_path / "out"), script=script)
+    assert proc.returncode == 1 and not (tmp_path / "out").exists()
+    assert "it must be owned by root" in proc.stderr and LEAK not in proc.stderr
+
+
+def test_overrides_are_checked_and_read_through_one_descriptor() -> None:
+    text = SCRIPT.read_text()
+    body = text[text.index("def read_overrides():") : text.index("def settings_in(")]
+    assert body.count("os.open(") == 1 and "os.O_NOFOLLOW" in body
+    assert "os.fstat(fd)" in body and "fh.read()" in body
+    assert "os.stat(" not in body and "os.lstat(" not in body
+    # Nothing in the shell looks at the file, or writes it.
+    shell_uses = re.findall(r'^.*"\$OVERRIDES_FILE".*$', text, re.M)
+    assert shell_uses == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("text", ["", "# nothing yet\n", "[bluetooth]\n[collectors.arp]\n"])
+def test_an_empty_overrides_file_renders_what_no_file_renders(
+    shell: list[str], text: str, tmp_path: Path
+) -> None:
+    proc, out = render_with(shell, tmp_path, None)
+    assert proc.returncode == 0, proc.stderr
+    without = out.read_bytes()
+    proc, out = render_with(shell, tmp_path, text)
+    assert proc.returncode == 0, proc.stderr
+    assert out.read_bytes() == without
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_overrides_second_run_changes_nothing_and_removal_restores_the_defaults(
+    shell: list[str], tmp_path: Path
+) -> None:
+    conf = conf_path(tmp_path)
+    path = tmp_path / "overrides.toml"
+    env = {**BASE_ENV, "API_TOKEN": TOKEN}
+    args = ("--overrides", str(path))
+    assert write_conf(shell, tmp_path, env, conf, *args).returncode == 0
+    defaults = conf.read_bytes()
+
+    write_overrides(tmp_path, OVERRIDES)
+    before = (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_mode)
+    first = write_conf(shell, tmp_path, env, conf, *args)
+    assert first.returncode == 0, first.stderr
+    assert tomllib.loads(conf.read_text())["presence_grace_min"] == 20
+    changed = conf.read_bytes()
+    second = write_conf(shell, tmp_path, env, conf, *args)
+    assert second.returncode == 0 and "config.toml unchanged" in second.stdout
+    assert conf.read_bytes() == changed and len(backups(conf)) == 1
+    assert (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_mode) == before
+
+    path.unlink()
+    early = check_conf(shell, tmp_path, env, conf, *args)
+    assert early.returncode == 0 and "no hand edits" in early.stdout
+    removed = write_conf(shell, tmp_path, env, conf, *args)
+    assert removed.returncode == 0, removed.stderr
+    assert "hand edit" not in removed.stdout + removed.stderr
+    assert conf.read_bytes() == defaults
+    assert not path.exists()  # never created
+
+
+LEGACY_EDITS = {
+    "value": (
+        lambda t: t.replace("# presence_grace_min = 10", "presence_grace_min = 25"),
+        "presence_grace_min = 25\n",
+        "presence_grace_min",
+    ),
+    "schedule": (
+        lambda t: re.sub(
+            r"(\[collectors\.arp\]\nenabled = true\n)interval_s = 300", r'\1cron = "5 * * * *"', t
+        ),
+        '[collectors.arp]\ncron = "5 * * * *"\n',
+        "collectors.arp.cron",
+    ),
+}
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("checksummed", [True, False], ids=["checksummed", "legacy"])
+@pytest.mark.parametrize("edit", sorted(LEGACY_EDITS))
+def test_a_hand_edit_moved_into_overrides_is_accepted(
+    shell: list[str], checksummed: bool, edit: str, tmp_path: Path
+) -> None:
+    change, text, key = LEGACY_EDITS[edit]
+    conf = conf_path(tmp_path)
+    args = ("--overrides", str(tmp_path / "overrides.toml"))
+    assert write_conf(shell, tmp_path, BASE_ENV, conf, *args).returncode == 0
+    rendered = conf.read_text()
+    edited = change(rendered)
+    assert edited != rendered
+    conf.write_text(edited if checksummed else strip_checksum(edited))
+
+    stopped = write_conf(shell, tmp_path, BASE_ENV, conf, *args)
+    assert stopped.returncode != 0
+    assert listed(stopped.stderr, key, None), stopped.stderr
+    assert "move these into setup.env or overrides.toml" in stopped.stderr
+
+    write_overrides(tmp_path, text)
+    assert check_conf(shell, tmp_path, BASE_ENV, conf, *args).returncode == 0
+    proc = write_conf(shell, tmp_path, BASE_ENV, conf, *args)
+    assert proc.returncode == 0, proc.stderr
+    covered = "config.toml had hand edits that setup.env and overrides.toml now cover"
+    assert (covered in proc.stdout) == checksummed
+    assert dotted(tomllib.loads(conf.read_text())) == dotted(tomllib.loads(edited))
+    assert len(backups(conf)) == 1
+
+
+def test_overrides_replace_a_legacy_schedule(tmp_path: Path) -> None:
+    # The old file has interval_s, the render drops it for the cron that overrides.toml sets.
+    conf = conf_path(tmp_path)
+    args = ("--overrides", str(tmp_path / "overrides.toml"))
+    assert write_conf(["sh"], tmp_path, BASE_ENV, conf, *args).returncode == 0
+    conf.write_text(strip_checksum(conf.read_text()))
+    write_overrides(tmp_path, '[collectors.arp]\ncron = "5 * * * *"\n')
+    proc = write_conf(["sh"], tmp_path, BASE_ENV, conf, *args)
+    assert proc.returncode == 0, proc.stderr
+    assert "interval_s" not in tomllib.loads(conf.read_text())["collectors"]["arp"]
+
+
+def test_a_hand_edit_that_no_file_can_hold_is_not_sent_to_overrides(tmp_path: Path) -> None:
+    conf = conf_path(tmp_path)
+    assert write_conf(["sh"], tmp_path, BASE_ENV, conf).returncode == 0
+    conf.write_text(conf.read_text().replace("[router]", "made_up = 1\n[router]", 1))
+    proc = write_conf(["sh"], tmp_path, BASE_ENV, conf)
+    assert proc.returncode != 0
+    assert re.search(r"^\s*made_up\s+\(not in config\.example\.toml", proc.stderr, re.M)
+
+
+# The whole sequence, with the real app as the service's python: where a bad value is refused.
+
+CONFIG_STEPS = {"check_config_early", "check_config_after_checkout", "check_new_config"}
+BAD_VALUES = {  # refused by the app, whose message quotes most of them
+    "range": ("[bluetooth]\nflush_s = -918273\n", "bluetooth.flush_s"),
+    "type": (f'[collectors.arp]\ninterval_s = "{LEAK}"\n', "collectors.arp.interval_s"),
+    "cron": (f'[collectors.arp]\ncron = "{LEAK} * * * *"\n', "collectors.arp.cron"),
+    "timeout": ("[collectors.mdns]\ntimeout_s = -918273.5\n", "collectors.mdns.timeout_s"),
+}
+
+
+def overrides_main(
+    shell: list[str],
+    tmp_path: Path,
+    text: str,
+    *args: str,
+    mode: str = "installed",
+    real: set[str] | None = None,
+    env: dict[str, str] | None = None,
+    stub_extra: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run the main sequence with overrides.toml. MODE: "installed" (plain, this commit is
+    installed already), "upgrade" (plain, new wheels), or "release" (ha-deploy's)."""
+    conf = conf_path(tmp_path)
+    data = conf.parent
+    path = write_overrides(tmp_path, text)
+    init = tmp_path / "init.d-lanscape-atlas"
+    init.write_text("#!/bin/sh\n")
+    init.chmod(0o755)
+    settings = [
+        *service_user_overrides(data),
+        "CONF_CHOWN=1",
+        f"OVERRIDES_FILE='{path}'",
+        f"INIT_FILE='{init}'",
+        f"VENV='{fake_venv(tmp_path)}'",
+    ]
+    extra = {"start_service": "STOPPED=0", **(stub_extra or {})}
+    if mode == "installed":
+        settings.append("NEED_INSTALL=0")
+    elif mode == "upgrade":
+        # What build_wheels leaves behind; the installed python must not be the one asked.
+        work = tmp_path / "work"
+        shutil.copytree(fake_venv(tmp_path), work / "venv")
+        pip = work / "venv" / "bin" / "pip"
+        pip.write_text('#!/bin/sh\nprintf \'pip %s\\n\' "$*" >>"$FAKE_RC_LOG"\n')
+        pip.chmod(0o755)
+        (tmp_path / "fake-venv" / "bin" / "python").write_text("#!/bin/sh\necho OLD CODE\nexit 9\n")
+        extra["build_wheels"] = (
+            f"WORK_DIR='{work}'; WHEELHOUSE='{work}/wheels'; APP_WHEEL='{work}/wheels/app.whl'"
+        )
+    else:
+        prefix = release_prefix(tmp_path)
+        shutil.copytree(fake_venv(tmp_path), prefix / "current" / "venv", dirs_exist_ok=True)
+        settings += release_overrides(prefix)
+    steps = CONFIG_STEPS | {"stop_service", "write_config"} if real is None else real
+    proc = run_main(
+        tmp_path,
+        {**BASE_ENV, "API_TOKEN": TOKEN},
+        conf,
+        steps | ({"start_service"} if mode == "release" else set()),
+        *args,
+        stub_extra=extra,
+        env=env or stateful_rc_service(tmp_path),
+        overrides=tuple(settings),
+        shell=tuple(shell),
+    )
+    return proc, conf
+
+
+def touched(tmp_path: Path) -> list[str]:
+    """What was asked of rc-service, other than its status."""
+    return [c for c in rc_calls(tmp_path) if c.startswith(RC) and not c.endswith(" status")]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("mode", ["installed", "upgrade", "release"])
+@pytest.mark.parametrize("bad", sorted(BAD_VALUES))
+def test_a_value_the_app_refuses_ends_the_run_before_the_service_is_touched(
+    shell: list[str], mode: str, bad: str, tmp_path: Path
+) -> None:
+    text, key = BAD_VALUES[bad]
+    conf = conf_path(tmp_path)
+    before_run = write_conf(shell, tmp_path, {**BASE_ENV, "API_TOKEN": TOKEN}, conf)
+    assert before_run.returncode == 0
+    before = conf.read_bytes()
+    proc, _ = overrides_main(shell, tmp_path, text, mode=mode)
+    assert proc.returncode == 1
+    assert f"the app refuses the value of {key};" in proc.stderr
+    assert "config.toml was not changed" in proc.stderr
+    assert touched(tmp_path) == [] and is_running(tmp_path)
+    assert "Settings check" in proc.stdout and "Stop service" not in proc.stdout
+    assert "STEP install_app" not in proc.stdout and FAILED not in proc.stderr
+    assert conf.read_bytes() == before
+    assert os.listdir(conf.parent) == ["config.toml"]  # no backup, no temporary file
+    assert_no_secrets(proc, LEAK, "918273")
+    assert "OLD CODE" not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("mode", ["installed", "upgrade", "release"])
+def test_a_refused_overrides_file_ends_the_run_before_the_service_is_touched(
+    shell: list[str], mode: str, tmp_path: Path
+) -> None:
+    proc, conf = overrides_main(shell, tmp_path, f'made_up = "{LEAK}"\n', mode=mode)
+    assert proc.returncode == 1
+    assert "made_up: config.example.toml has no such setting" in proc.stderr
+    assert touched(tmp_path) == [] and is_running(tmp_path)
+    if mode != "release":  # found before the wheels are built, too
+        assert "STEP build_wheels" not in proc.stdout
+    assert os.listdir(conf.parent) == []
+    assert_no_secrets(proc, LEAK)
+
+
+@pytest.mark.parametrize("mode", ["installed", "release"])
+def test_overrides_reach_config_toml_through_the_main_sequence(mode: str, tmp_path: Path) -> None:
+    proc, conf = overrides_main(["sh"], tmp_path, OVERRIDES, mode=mode)
+    assert proc.returncode == 0, proc.stderr
+    assert load_settings(conf, env={}).presence_grace_min == 20
+    assert stat.S_IMODE(conf.stat().st_mode) == 0o600
+    assert touched(tmp_path) == [f"{RC} restart" if mode == "release" else f"{RC} stop"]
+    assert os.listdir(conf.parent) == ["config.toml"]
+
+
+def test_the_new_code_is_installed_offline_in_a_temporary_virtualenv(tmp_path: Path) -> None:
+    proc, _ = overrides_main(
+        ["sh"], tmp_path, OVERRIDES, mode="upgrade", real=CONFIG_STEPS | {"stop_service"}
+    )
+    assert proc.returncode == 0, proc.stderr
+    log = rc_calls(tmp_path)
+    assert log[0].startswith("pip install ") and "--no-index" in log[0]
+    assert f"-c {tmp_path / 'no-src' / 'constraints.txt'} " in log[0]
+    assert log[1:] == [f"{RC} status", f"{RC} stop"]
+    assert "the app loads the new config.toml" in proc.stdout
+
+
+def test_a_value_that_turns_bad_after_the_check_leaves_config_toml_alone(tmp_path: Path) -> None:
+    # overrides.toml is edited while the service is stopped: the old file stays in place, and
+    # the EXIT trap starts the service with it.
+    conf = conf_path(tmp_path)
+    env = {**BASE_ENV, "API_TOKEN": TOKEN}
+    assert write_conf(["sh"], tmp_path, env, conf).returncode == 0
+    before = conf.read_bytes()
+    path = tmp_path / "overrides.toml"
+    proc, _ = overrides_main(
+        ["sh"],
+        tmp_path,
+        OVERRIDES,
+        stub_extra={"backup_db": f"echo 'presence_grace_min = -918273' >'{path}'"},
+    )
+    assert proc.returncode == 1
+    assert "the app refuses the value of presence_grace_min;" in proc.stderr
+    assert touched(tmp_path) == [f"{RC} stop", f"{RC} start"] and is_running(tmp_path)
+    assert conf.read_bytes() == before and "918273" not in proc.stderr
+
+
+def test_a_hand_edit_with_overrides_only_the_new_example_knows_is_not_stopped_early(
+    tmp_path: Path,
+) -> None:
+    conf = hand_edited_conf(["sh"], tmp_path)
+    path = write_overrides(tmp_path, f'made_up = "{LEAK}"\n')
+    proc = check_conf(["sh"], tmp_path, BASE_ENV, conf, "--overrides", str(path))
+    assert proc.returncode == 0, proc.stderr
+    assert "cannot be applied yet" in proc.stdout
+    late = write_conf(["sh"], tmp_path, BASE_ENV, conf, "--overrides", str(path))
+    assert late.returncode == 1 and "made_up: " in late.stderr
+    assert_no_secrets(proc, LEAK)
+
+
+def test_dry_run_reads_overrides_and_changes_nothing(tmp_path: Path) -> None:
+    proc, conf = overrides_main(["sh"], tmp_path, OVERRIDES, "--dry-run")
+    assert proc.returncode == 0, proc.stderr
+    assert "would write" in proc.stdout and "checks the values" in proc.stdout
+    bad, conf = overrides_main(["sh"], tmp_path, f'made_up = "{LEAK}"\n', "--dry-run")
+    assert bad.returncode == 1
+    assert "PROBLEM: " in bad.stderr and "made_up: " in bad.stderr
+    assert "accepted once that version is checked out" in bad.stdout
+    assert os.listdir(conf.parent) == [] and touched(tmp_path) == []
+    assert_no_secrets(bad, LEAK)
+
+
+def test_restore_does_not_read_overrides(tmp_path: Path) -> None:
+    conf = conf_path(tmp_path)
+    assert write_conf(["sh"], tmp_path, BASE_ENV, conf).returncode == 0
+    before = conf.read_bytes()
+    proc, _ = overrides_main(["sh"], tmp_path, "this is not TOML\n", "--restore")
+    assert proc.returncode == 0, proc.stderr
+    assert "config.toml is left as it is" in proc.stdout
+    assert "overrides.toml" not in proc.stdout + proc.stderr
+    assert conf.read_bytes() == before
+
+
+def test_the_script_from_the_checkout_reads_overrides_after_the_handover(tmp_path: Path) -> None:
+    # The new script is this one with a line more; the old one is what run_main writes.
+    new = tmp_path / "no-src" / "deploy" / "setup-alpine.sh"
+    new.parent.mkdir(parents=True)
+    shutil.copy(ROOT / "config.example.toml", new.parent.parent)
+    harness = tmp_path / "harness" / "deploy" / "setup-alpine.sh"
+    copy = f"cp '{harness}' '{new}'; echo '# newer' >>'{new}'"
+    text, key = BAD_VALUES["range"]
+    # A script that stopped the service before it handed over is what LANSCAPE_SETUP_STOPPED says.
+    env = {**stateful_rc_service(tmp_path, running=False), "LANSCAPE_SETUP_STOPPED": "1"}
+    proc, conf = overrides_main(
+        ["sh"],
+        tmp_path,
+        text,
+        real=CONFIG_STEPS | {"stop_service", "write_config", "reexec_if_updated"},
+        stub_extra={"checkout_code": f"[ -f '{new}' ] || {{ {copy}; }}"},
+        env=env,
+    )
+    assert "continuing with the new version" in proc.stdout
+    assert proc.returncode == 1 and f"the app refuses the value of {key};" in proc.stderr
+    assert touched(tmp_path) == [f"{RC} start"] and is_running(tmp_path)
+    assert not conf.exists()
+
+
+def test_overrides_example_is_commented_out_and_valid(tmp_path: Path) -> None:
+    text = (ROOT / "deploy" / "overrides.example.toml").read_text(encoding="utf-8")
+    assert tomllib.loads(text) == {}  # copied as it is, it changes nothing
+    lines = []
+    for line in text.splitlines():
+        bare = re.sub(r"^#\s*", "", line)
+        try:
+            tomllib.loads(bare)
+        except tomllib.TOMLDecodeError:
+            continue
+        lines.append(bare)
+    examples = "\n".join(lines) + "\n"
+    assert len(dotted(tomllib.loads(examples))) >= 2
+    proc, out = render_with(["sh"], tmp_path, examples)
+    assert proc.returncode == 0, proc.stderr
+    load_settings(out, env={})
+
+
+def test_docs_document_overrides() -> None:
+    for name in ("README.md", "docs/deploy.md", "CLAUDE.md", "CHANGELOG.md"):
+        assert "overrides.toml" in (ROOT / name).read_text(encoding="utf-8"), name

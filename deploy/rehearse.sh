@@ -21,8 +21,9 @@
 #   3. deploys a commit that cannot start (C) and sees the deployer put B back by itself
 #   4. removes what the plain install left in /opt/lanscape-atlas and checks that a restart
 #      still serves B and that the weekly update-oui job runs the release; then changes
-#      setup.env and checks that the installer rewrites config.toml and restarts the service,
-#      still on B, without touching the releases
+#      setup.env and overrides.toml and checks that the installer rewrites config.toml and
+#      restarts the service, still on B, without touching the releases; then that a value the
+#      app refuses changes nothing
 # Prints "ALL OK" last. It tests the commit that is checked out (HEAD), not uncommitted changes.
 # What it cannot show: OpenRC as PID 1, the real LAN and router, and the real settings and data.
 # It needs the network for Alpine's and Python's package indexes (and tries the IEEE vendor
@@ -39,6 +40,7 @@ ORIGIN=/srv/origin/lanscape-atlas.git
 WORK=/srv/origin/work
 STATE=/var/lib/ha-deploy-status/$ID.json
 JOB=/etc/periodic/weekly/lanscape-atlas-update-oui
+OVERRIDES=/etc/lanscape-atlas/overrides.toml
 # What the two rehearsals share: paths, checks, OpenRC in the container.
 REHEARSAL="Release rehearsal"
 # shellcheck source-path=SCRIPTDIR source=rehearse-lib.sh
@@ -198,8 +200,12 @@ ok "the weekly update-oui job runs $DEST/current"
 before=$(releases_print)
 pid=$(server_pid)
 echo 'RETENTION_DAYS=5' >>$ENV_FILE
+printf '[bluetooth]\nflush_s = 45\n' >$OVERRIDES
+chmod 600 $OVERRIDES
+echo "RETENTION_DAYS=5 in ${ENV_FILE##*/} and bluetooth.flush_s = 45 in ${OVERRIDES##*/}"
 installer setup-4
 grep -q 'observation_retention_days = 5' $CONF || fail "the installer did not render RETENTION_DAYS into $CONF"
+grep '^flush_s = 45$' $CONF || fail "the installer did not render $OVERRIDES into $CONF"
 grep -q 'config.toml changed' /tmp/setup-4.log || { cat /tmp/setup-4.log; fail "the installer did not restart for the new config.toml"; }
 wait_commit "$B" || fail "after the installer health reports '$(health_commit)', expected B"
 [ "$(server_pid)" != "$pid" ] || fail "the installer did not restart the service"
@@ -208,7 +214,19 @@ runs_release "$B" || fail "after the installer the service runs $(where)"
 [ "$(dest_holds)" = "current releases " ] || fail "the installer put something in $DEST: $(dest_holds)"
 cmp -s /etc/init.d/$SERVICE $DEST/current/deploy/openrc/lanscape-atlas || fail "the installer replaced the init script"
 markers "the installer"
-ok "a config change restarts the service on B, and the releases and init script stay as they are"
+ok "a changed setup.env and overrides.toml restart the service on B, and the releases and init script stay as they are"
+
+echo "flush_s = -918273 in ${OVERRIDES##*/}: the release's own code must refuse it"
+pid=$(server_pid)
+conf_sum=$(sha256sum <$CONF)
+printf '[bluetooth]\nflush_s = -918273\n' >$OVERRIDES
+if sh /src/deploy/setup-alpine.sh >/tmp/setup-5.log 2>&1; then cat /tmp/setup-5.log; fail "the installer accepted a value the app refuses"; fi
+grep 'the app refuses the value of bluetooth.flush_s' /tmp/setup-5.log || { cat /tmp/setup-5.log; fail "the installer did not name the refused key"; }
+if grep -q 918273 /tmp/setup-5.log; then fail "the installer printed the refused value"; fi
+[ "$(sha256sum <$CONF)" = "$conf_sum" ] || fail "a refused value changed $CONF"
+[ "$(server_pid)" = "$pid" ] || fail "a refused value restarted the service"
+[ "$(health_commit)" = "$B" ] || fail "after a refused value health reports '$(health_commit)', expected B"
+ok "a value the app refuses leaves config.toml and the running service alone"
 
 rc-service $SERVICE stop >/dev/null
 printf '\nALL OK\n'

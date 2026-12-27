@@ -67,9 +67,13 @@ The full `pytest` run takes several minutes. While iterating, run the files for 
   `UPDATE_API_SNAPSHOTS=1 pytest tests/test_api.py` and read the diff.
 - **Setting:** [config.py](src/lanscape_atlas/config.py) (including its known-key sets),
   [config.example.toml](config.example.toml), and the table in
-  [Configuration](README.md#configuration). If the installer renders it, also
+  [Configuration](README.md#configuration). An installed host can then set it in
+  `/etc/lanscape-atlas/overrides.toml` with no installer change: the installer takes the keys
+  from `config.example.toml`, the commented-out ones included. A secret, or a setting most
+  installs need, gets a `setup.env` key instead (then `overrides.toml` refuses it): also
   [setup.env.example](deploy/setup.env.example), and in
-  [setup-alpine.sh](deploy/setup-alpine.sh) the key list in `load_env` and `SETUP_ENV_KEYS`.
+  [setup-alpine.sh](deploy/setup-alpine.sh) the key list in `load_env`, `SETUP_ENV_KEYS`, and
+  a `set_key` call in `render_config`.
 - **System package:** `install_packages` in the installer, `apk_packages` in
   [app.toml](deploy/app.toml) (`test_release.py` compares the two), and the manual `apk add`
   line in the README.
@@ -85,8 +89,9 @@ The full `pytest` run takes several minutes. While iterating, run the files for 
 
 - The host is Alpine with OpenRC and busybox `sh`: no systemd, no bashisms, and no compiler
   (a dependency needs a musl wheel).
-- The installer never overwrites existing data or `setup.env`. It renders `config.toml` from
-  `setup.env`, and stops rather than lose a hand edit unless given `--discard-config-edits`:
+- The installer never overwrites existing data, `setup.env`, or `overrides.toml`. It renders
+  `config.toml` from those two files, has the new code load it before the service is stopped
+  (`check_new_config`), and stops rather than lose a hand edit unless given `--discard-config-edits`:
   see [Upgrade and rollback](README.md#upgrade-and-rollback).
 - The same repository is also deployed by ha-deploy: see [Release mode](README.md#release-mode).
 

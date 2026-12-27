@@ -144,3 +144,7 @@ Everything on `main` so far, by build phase.
   (`/opt/lanscape-atlas/src/deploy/setup-alpine.sh`) now continues with the setup script of the
   version it checked out, as a run from a copy always did. Before, the older script installed the
   newer code. The first upgrade to this version from the checkout still runs the older script.
+- A scripted install, also under release mode, can change every documented setting. Those without
+  a `setup.env` key go in the optional `/etc/lanscape-atlas/overrides.toml`, in the format of
+  `config.toml` (`deploy/overrides.example.toml`). The installer has the new code load the
+  settings before it stops the service, so a value the app refuses no longer causes downtime.

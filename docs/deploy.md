@@ -73,10 +73,11 @@ running: it fetches and checks out `--ref` (default `main`), then downloads and 
 the app and its dependencies as wheels (`pip wheel`, into a temporary directory under
 `/opt/lanscape-atlas`) at the versions pinned in the checkout's `constraints.txt`. If
 GitHub or PyPI cannot be reached, or a dependency has no usable wheel, the run ends
-there and the service was never stopped. Only then does it
-stop the service, install from those wheels (no network), back up the database and the
+there and the service was never stopped. The new code then loads the new `config.toml` (from a
+temporary virtualenv, as `lanscape`), so a value the app refuses ends the run there as well.
+Only then does it stop the service, install from those wheels (no network), back up the database and the
 floor plans (`lanscape-atlas backup`, as `lanscape`; last three kept) when the code
-changed, render `config.toml` from `setup.env`, migrate and start the service. It finishes by refreshing the vendor list (`update-oui`; a failed
+changed, render `config.toml` from `setup.env` and `overrides.toml`, migrate and start the service. It finishes by refreshing the vendor list (`update-oui`; a failed
 download is only a warning; the running service picks up a new list without a restart)
 and a smoke test of `/healthz`, `/api/v1/collectors` and `/api/v1/devices`. The API token is
 generated on the first run and kept afterwards unless you set `API_TOKEN`; the script
@@ -119,9 +120,9 @@ Other things a run takes care of:
   `python -m pip --version`, and rebuilds the virtualenv from the wheels when either
   fails.
 - **Temporary files.** Everything goes in one temporary directory (plus a file next to
-  `config.toml` while it is replaced), removed when the script exits, whatever the
-  outcome. The config checks and `--dry-run` render `config.toml` in memory only, so
-  its secrets are never written to a temporary file.
+  `config.toml`, with its owner and mode, while the app checks it or it is replaced), removed
+  when the script exits, whatever the outcome. The hand-edit checks and `--dry-run` render
+  `config.toml` in memory only, and its secrets are never written outside its own directory.
 - **The smoke test** passes only when `/healthz` answers 200 (the database answers and
   the scheduler runs) and a collector finished a run after this start, not
   on a `last_ok` left in the database by the previous version. When it fails, it says
@@ -144,9 +145,9 @@ Edit `setup.env`, not `config.toml`: the latter is regenerated from `setup.env` 
 run. Its second line, `# sha256: ...`, lets the script recognise a hand edit. If a hand
 edit to `config.toml` would be lost or changed by the new render, the script stops
 before replacing it, leaves it unchanged, and lists those settings by name (never their
-values), each with the `setup.env` key that controls it. Move them into `setup.env` and
-re-run, or re-run with `--discard-config-edits` to overwrite them. If every setting in
-the edited file already equals what `setup.env` renders (for example, you copied a
+values), each with the `setup.env` key that controls it, or a note that it belongs in
+`overrides.toml` (below). Move them there and re-run, or re-run with `--discard-config-edits` to overwrite them. If every setting in
+the edited file already equals the new render (for example, you copied a
 hand-added table into `setup.env`, or only added a comment), the file is simply
 replaced, with a backup.
 
@@ -168,6 +169,40 @@ Before each replace, the current file is copied to
 `/var/lib/lanscape-atlas/config.toml.YYYYmmdd-HHMMSS` (UTC, mode 0600); the newest five
 are kept. A `config.toml.prev` left by older versions of the script is not touched;
 delete it yourself once you no longer need it.
+
+### Settings without a `setup.env` key
+
+`/etc/lanscape-atlas/overrides.toml` is optional and holds the settings that `setup.env` has
+no key for: the presence grace, most retention times, the Bluetooth timings, `hold_min` and
+`timeout_s` of the notifications, and the collectors' schedules, timeouts, and `enabled`. It
+has the format of `config.toml`, with only what you want to change:
+
+```toml
+presence_grace_min = 20
+
+[collectors.nmap_light]
+cron = "30 4 * * *"
+```
+
+Start from `deploy/overrides.example.toml`, and run the script again after a change. It applies
+the file after `setup.env`; `config.example.toml` lists every setting. A setting you remove, or
+the whole file, goes back to the default on the next run. The script only reads the file.
+
+- `cron` replaces the collector's `interval_s`, and the reverse. With a `cron` for `asusrouter`,
+  `ASUSROUTER_INTERVAL_S` is not used, and the script says so.
+- The script refuses the file when it is not valid TOML, is a symbolic link, is not owned by
+  root, or can be written by group or others. It also refuses a key that `setup.env` controls
+  (it names the one to use), `data_dir`, and a key that `config.example.toml` does not have.
+- The app checks the values. The version being installed loads the new `config.toml` before the
+  service is stopped (in [release mode](../README.md#release-mode), the running release does,
+  before `config.toml` is replaced), so a value out of range ends the run with nothing changed.
+- Messages name the key and never the value. `--dry-run` does everything but the app's check.
+
+A version of the script from before `overrides.toml` does not read the file. If your copy is
+that old and `config.toml` has a hand edit, it stops and asks for a `setup.env` key: put the
+setting in `overrides.toml` and run the current script instead. `--restore` leaves
+`config.toml` as it is, but deploying such an old commit with `--ref` renders it without the
+overrides until you upgrade again.
 
 ## Upgrade and rollback
 
