@@ -1007,7 +1007,8 @@ python3 -m venv .venv
 ```
 
 CI runs ruff, mypy, pytest and the leak check, and the browser tests in a separate
-job. Tests never touch the network.
+job. Tests never touch the network. [CLAUDE.md](CLAUDE.md) sums up the gate, the rules,
+and what changes together.
 
 ### Dependency versions
 

@@ -25,6 +25,7 @@ ignore_paths = [
     ".gitignore",
     ".pre-commit-config.yaml",
     "CHANGELOG.md",
+    "CLAUDE.md",
     "README.md",
     "deploy/esphome",
     "deploy/rehearse.sh",
