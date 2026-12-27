@@ -1,24 +1,37 @@
 """ASUS router (AsusWRT / AiMesh) collector built on the ``asusrouter`` library.
 
-Field mapping (verified against asusrouter 1.21.3, ``AsusData.CLIENTS`` -> ``{mac: AsusClient}``;
-convert each with ``dataclasses.asdict``, so nested dataclasses become nested dicts):
+Field mapping (checked against asusrouter 2.0.3, where fetching ``ARClientsSourceUniversal``
+returns ``{source: {MacAddress: ARClient}}``). The library's MAC and IP values are its own
+types, not ``str`` subclasses, so they are converted with ``str()``:
 
-* ``description.mac``        -> ``mac`` (normalized; invalid/missing -> record skipped)
-* ``description.name``       -> ``hostname`` (raw)
-* ``connection.ip_address``  -> ``ipv4`` (invalid -> None)
-* ``connection.type``        -> ``iface_kind`` / ``attrs.band`` (ConnectionType values:
-  ``wired``, ``2ghz``, ``5ghz``, ``5ghz2``, ``6ghz``, ``disconnected``)
-* ``connection.node``        -> ``attrs.ap_node``: the library takes it from the key of the router's
-  ``get_allclientlist`` (the AiMesh node's MAC), so no separate AiMesh query is needed.
-* ``connection.rssi``        -> ``attrs.rssi`` (wireless only)
+* ``mac``                           -> ``mac`` (normalized; missing -> record skipped)
+* ``name``                          -> ``hostname`` (raw)
+* ``connection.ip``                 -> ``ipv4`` (none, or IPv6 -> None)
+* ``connection.type``               -> ``iface_kind`` (``wired`` or ``wireless``)
+* ``connection.links[n].frequency`` -> ``attrs.band`` (``2g``, ``5g``, ``6g``, or ``unknown``)
+* ``connection.links[n].rssi``      -> ``attrs.rssi`` (wireless only)
+* ``connection.node``               -> ``attrs.ap_node`` (the AiMesh node's MAC, or the main
+  router's when the client names no node)
+
+A Wi-Fi 7 client can have several links: band and RSSI both come from the link with the
+strongest known RSSI, else from the first link with a known frequency.
+
+Which clients count as online: ``client.online``, the router's own ``isOnline`` flag, and
+nothing else. Up to asusrouter 1.21 a client also needed an IP address and, on AiMesh, a
+node, so some clients that were left out then are reported now, mostly wired ones.
+
+The list comes from the ``get_clientlist`` hook of the router's ``appGet.cgi``, merged with
+the router's database of known clients. The library raises nothing when the router answers
+neither: it returns an empty dict, so ``collect`` treats a list with no clients at all as a
+failed read. A list where every client is offline is a valid run. That is also what the
+library returns when only the database hook is answered, and the two cannot be told apart.
 """
 
 from __future__ import annotations
 
-import dataclasses
-from collections.abc import Mapping
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
@@ -28,66 +41,54 @@ from lanscape_atlas.config import RouterSettings
 from lanscape_atlas.netutil import normalize_mac, valid_ipv4
 from lanscape_atlas.observation import Observation
 
+if TYPE_CHECKING:
+    # Types only: at run time the library is imported inside collect().
+    from asusrouter.modules.clients import ARClient, ARClientLink
+
 SOURCE = "asusrouter"
 
-_BANDS = {"2ghz": "2.4", "5ghz": "5", "5ghz2": "5", "6ghz": "6"}
-
-
-def _section(d: Mapping[str, Any], key: str) -> Mapping[str, Any]:
-    v = d.get(key)
-    return v if isinstance(v, Mapping) else {}
+_KINDS = {"wired": "ethernet", "wireless": "wifi"}
+_BANDS = {"2g": "2.4", "5g": "5", "6g": "6"}
 
 
 def _norm_mac(raw: Any) -> str | None:
-    if not isinstance(raw, str):
+    """Normalize a library ``MacAddress`` (or a string); None if it is missing or invalid."""
+    if raw is None:
         return None
     try:
-        return normalize_mac(raw)
+        return normalize_mac(str(raw))
     except ValueError:
         return None
 
 
-def _rssi(raw: Any) -> int | None:
-    if isinstance(raw, bool):
-        return None
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return None
+def _best_link(links: Sequence[ARClientLink]) -> ARClientLink | None:
+    """The link with the strongest known RSSI, else the first with a known frequency."""
+    known = [link for link in links if link.rssi is not None]
+    if known:
+        return max(known, key=lambda link: link.rssi or 0)
+    return next((link for link in links if link.frequency in _BANDS), None)
 
 
-def client_to_observation(client: Mapping[str, Any], seen_at: datetime) -> Observation | None:
-    """Map one ``dataclasses.asdict(AsusClient)`` record to an Observation (None if no MAC)."""
-    desc = _section(client, "description")
-    conn = _section(client, "connection")
-    mac = _norm_mac(desc.get("mac"))
+def client_to_observation(client: ARClient, seen_at: datetime) -> Observation | None:
+    """Map one library client to an Observation (None if it has no usable MAC)."""
+    mac = _norm_mac(client.mac)
     if mac is None:
         return None
-
-    ctype = conn.get("type")
-    ctype = getattr(ctype, "value", ctype)  # Enum (asdict keeps it) or plain string
-    ip = conn.get("ip_address")
-    name = desc.get("name")
-
-    iface_kind: str | None
-    if ctype == "wired":
-        iface_kind = "ethernet"
-    elif ctype in _BANDS:
-        iface_kind = "wifi"
-    else:
-        iface_kind = None
+    conn = client.connection
+    iface_kind = _KINDS.get(conn.type) if conn else None
+    link = _best_link(conn.links) if conn and iface_kind == "wifi" else None
 
     return Observation(
         source=SOURCE,
         seen_at=seen_at,
         iface_kind=iface_kind,
         mac=mac,
-        ipv4=valid_ipv4(ip) if isinstance(ip, str) else None,
-        hostname=name if isinstance(name, str) and name else None,
+        ipv4=valid_ipv4(str(conn.ip)) if conn and conn.ip is not None else None,
+        hostname=client.name or None,
         attrs={
-            "ap_node": _norm_mac(conn.get("node")),
-            "band": _BANDS.get(ctype) if isinstance(ctype, str) else None,
-            "rssi": _rssi(conn.get("rssi")) if iface_kind == "wifi" else None,
+            "ap_node": _norm_mac(conn.node) if conn else None,
+            "band": _BANDS.get(link.frequency) if link else None,
+            "rssi": link.rssi if link else None,
         },
     )
 
@@ -108,13 +109,12 @@ class AsusRouterCollector:
         return text.replace(pw, "***") if pw else text
 
     async def collect(self) -> list[Observation]:
-        # The library's modules are not a public API and change between releases, so they
-        # are imported here: an incompatible release fails this collector's run (recorded
-        # on the Status page) rather than the import of the whole application.
+        # The library's modules can change between releases, so they are imported here: an
+        # incompatible release fails this collector's run (recorded on the Status page)
+        # rather than the import of the whole application.
         try:
             from asusrouter import AsusRouter
-            from asusrouter.modules.connection import ConnectionState
-            from asusrouter.modules.data import AsusData
+            from asusrouter.modules.clients import ARClientsSourceUniversal
         except ImportError as ex:
             raise CollectorError(f"asusrouter library unavailable: {ex}"[:300]) from None
         s = self._settings
@@ -129,13 +129,21 @@ class AsusRouterCollector:
         try:
             if not await router.async_connect():
                 raise CollectorError(f"asusrouter: could not connect to {s.host}")
-            data = await router.async_get_data(AsusData.CLIENTS)
+            data = await router.async_fetch_data(ARClientsSourceUniversal)
+            clients = data.get(ARClientsSourceUniversal) if data else None
+            if not clients:
+                # The library reports a failed read this way. Returning [] would record a
+                # good run and let every device go offline.
+                raise CollectorError(
+                    "asusrouter: the router returned no client list, or an empty one"
+                    " (its firmware may not answer the get_clientlist hook)"
+                )
             now = utcnow()
             out: list[Observation] = []
-            for client in data.values():
-                if getattr(client, "state", None) != ConnectionState.CONNECTED:
-                    continue  # router also lists known-but-offline clients
-                obs = client_to_observation(dataclasses.asdict(client), now)
+            for client in clients.values():
+                if not client.online:
+                    continue  # the router also lists known-but-offline clients
+                obs = client_to_observation(client, now)
                 if obs is not None:
                     out.append(obs)
             return out

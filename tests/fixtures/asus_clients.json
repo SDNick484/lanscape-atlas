@@ -1,63 +1,149 @@
 {
-  "_comment": "Hand-built to mirror dataclasses.asdict(AsusClient) as returned by asusrouter 1.21.3 AsusData.CLIENTS (values keyed by MAC). Documentation-range addresses only.",
-  "nodes": {
-    "router": "00:00:5e:00:53:01",
-    "mesh": "00:00:5e:00:53:02"
-  },
-  "wifi_5g": {
-    "state": 1,
-    "description": {"name": "Pixel-Phone", "mac": "02:00:5E:00:53:10", "vendor": null},
-    "connection": {
-      "type": "5ghz",
-      "ip_address": "192.0.2.50",
-      "ip_method": "DHCP",
-      "internet_state": true,
-      "internet_mode": "allow",
-      "node": "00:00:5E:00:53:02",
+  "_comment": "Hand-built for asusrouter 2.0.3. Documentation-range addresses only. 'records' mirrors ARClient (asusrouter.modules.clients): tests/test_collector_asusrouter.py builds real library objects from it. 'hooks' is what a router answers on appGet.cgi, and 'cfg_clientlist' what an AiMesh router serves on ajax_onboarding.asp.",
+  "records": {
+    "wired": {
+      "mac": "00:00:5E:00:53:12",
       "online": true,
-      "aimesh": null,
-      "guest": false,
-      "guest_id": 0,
-      "rssi": -61,
-      "since": null,
-      "rx_speed": null,
-      "tx_speed": null
-    }
-  },
-  "wifi_2g_no_node": {
-    "state": 1,
-    "description": {"name": "esp-sensor", "mac": "00:00:5e:00:53:11", "vendor": null},
-    "connection": {
-      "type": "2ghz",
-      "ip_address": "192.0.2.51",
-      "node": null,
+      "name": "nas",
+      "connection": {"type": "wired", "ip": "192.0.2.52", "node": "00:00:5E:00:53:01", "links": []}
+    },
+    "wifi_2g": {
+      "mac": "00:00:5E:00:53:11",
       "online": true,
-      "rssi": -72
+      "name": "esp-sensor",
+      "connection": {
+        "type": "wireless",
+        "ip": "192.0.2.51",
+        "node": "00:00:5E:00:53:01",
+        "links": [{"frequency": "2g", "rssi": -72}]
+      }
+    },
+    "wifi_5g": {
+      "mac": "02:00:5E:00:53:10",
+      "online": true,
+      "name": "Pixel-Phone",
+      "connection": {
+        "type": "wireless",
+        "ip": "192.0.2.50",
+        "node": "00:00:5E:00:53:02",
+        "links": [{"frequency": "5g", "rssi": -61}]
+      }
+    },
+    "wifi_6g": {
+      "mac": "00:00:5E:00:53:14",
+      "online": true,
+      "name": "laptop",
+      "connection": {
+        "type": "wireless",
+        "ip": "192.0.2.55",
+        "node": "00:00:5E:00:53:02",
+        "links": [{"frequency": "6g", "rssi": -50}]
+      }
+    },
+    "wifi_unknown_band": {
+      "mac": "00:00:5E:00:53:15",
+      "online": true,
+      "name": "mystery",
+      "connection": {
+        "type": "wireless",
+        "ip": "192.0.2.56",
+        "node": "00:00:5E:00:53:01",
+        "links": [{"frequency": "unknown", "rssi": -66}]
+      }
+    },
+    "no_ip": {
+      "mac": "00:00:5E:00:53:13",
+      "online": true,
+      "name": "printer",
+      "connection": {"type": "wired", "ip": null, "node": "00:00:5E:00:53:01", "links": []}
+    },
+    "no_node": {
+      "mac": "00:00:5E:00:53:16",
+      "online": true,
+      "name": "tv",
+      "connection": {"type": "wired", "ip": "192.0.2.57", "node": null, "links": []}
+    },
+    "offline": {
+      "mac": "00:00:5E:00:53:30",
+      "online": false,
+      "name": "old",
+      "connection": null
     }
   },
-  "wired": {
-    "state": 1,
-    "description": {"name": "nas", "mac": "00-00-5E-00-53-12", "vendor": null},
-    "connection": {
-      "type": "wired",
-      "ip_address": "192.0.2.52",
-      "node": "00:00:5e:00:53:01",
-      "online": true
+  "hooks": {
+    "get_ui_support": {"ipv6": 1},
+    "uptime": "Sat, 26 Dec 2026 12:00:00 +0000(86400 secs since boot)",
+    "label_mac": "00:00:5E:00:53:01",
+    "lan_hwaddr": "00:00:5E:00:53:01",
+    "productid": "RT-TEST",
+    "wlnband_list": "2g1<5g1<6g1",
+    "sw_mode": "1",
+    "get_clientlist": {
+      "maclist": ["02:00:5E:00:53:10", "00:00:5E:00:53:12"],
+      "ClientAPILevel": "2",
+      "00:00:5E:00:53:02": {
+        "mac": "00:00:5E:00:53:02",
+        "name": "mesh-node",
+        "ip": "192.0.2.2",
+        "isWL": "0",
+        "isOnline": "1",
+        "amesh_isRe": "1"
+      },
+      "00:00:5E:00:53:12": {
+        "mac": "00:00:5E:00:53:12",
+        "name": "nas",
+        "ip": "192.0.2.52",
+        "isWL": "0",
+        "isOnline": "1",
+        "rssi": ""
+      },
+      "00:00:5E:00:53:13": {
+        "mac": "00:00:5E:00:53:13",
+        "name": "printer",
+        "ip": "",
+        "isWL": "0",
+        "isOnline": "1",
+        "rssi": ""
+      },
+      "02:00:5E:00:53:10": {
+        "mac": "02:00:5E:00:53:10",
+        "name": "android-1",
+        "nickName": "Pixel-Phone",
+        "ip": "192.0.2.50",
+        "isWL": "2",
+        "isOnline": "1",
+        "rssi": "-61",
+        "curTx": "1200",
+        "curRx": "1200",
+        "amesh_papMac": "00:00:5E:00:53:02"
+      },
+      "02:00:5E:00:53:17": {
+        "mac": "02:00:5E:00:53:17",
+        "name": "mlo-laptop",
+        "ip": "192.0.2.58",
+        "isWL": "2",
+        "isOnline": "1",
+        "rssi": "-70",
+        "mlo": "1",
+        "mlo_links": {
+          "5G1": {"mac": "02:00:5E:00:53:18", "rssi": "-70", "tx": "2400", "rx": "2400"},
+          "6G1": {"mac": "02:00:5E:00:53:19", "rssi": "-55", "tx": "1200", "rx": "1200"}
+        }
+      },
+      "00:00:5E:00:53:30": {
+        "mac": "00:00:5E:00:53:30",
+        "name": "old",
+        "ip": "192.0.2.59",
+        "isWL": "1",
+        "isOnline": "0"
+      }
+    },
+    "get_clientlist_from_json_database": {
+      "00:00:5E:00:53:12": {"mac": "00:00:5E:00:53:12", "name": "nas", "wireless": "0"}
     }
   },
-  "bad_ip": {
-    "state": 1,
-    "description": {"name": "weird", "mac": "00:00:5e:00:53:13"},
-    "connection": {"type": "6ghz", "ip_address": "not-an-ip", "node": "garbage", "rssi": "-50"}
-  },
-  "no_mac": {
-    "state": 1,
-    "description": {"name": "ghost", "mac": null},
-    "connection": {"type": "wired", "ip_address": "192.0.2.53"}
-  },
-  "bad_mac": {
-    "state": 1,
-    "description": {"name": "ghost2", "mac": "zz"},
-    "connection": {"type": "wired", "ip_address": "192.0.2.54"}
-  }
+  "cfg_clientlist": [
+    {"mac": "00:00:5E:00:53:01", "ip": "192.0.2.1", "online": "1", "model_name": "RT-TEST"},
+    {"mac": "00:00:5E:00:53:02", "ip": "192.0.2.2", "online": "1", "model_name": "RP-TEST"}
+  ]
 }
