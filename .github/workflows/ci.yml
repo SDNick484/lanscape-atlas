@@ -104,9 +104,15 @@ jobs:
       - run: pip install pip-audit
       # The pinned set (constraints.txt) is what the tests and production install, so that is
       # what is audited. --no-deps: every dependency, direct or not, has its own pin there.
-      # A new advisory fails this job until the scheduled constraints.yml run (or a manual
-      # run of it) moves the pin.
-      - run: pip-audit --requirement constraints.txt --no-deps --disable-pip
+      # A new advisory fails this job until a fixed release exists and the constraints.yml run
+      # (or a manual run of it) moves the pin to it. When no fixed release exists, the scheduled
+      # run cannot clear the advisory, so a reviewed ignore is the only way to keep this green.
+      # CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) is a Pillow ImageMath integer divide or modulo
+      # crash, covering every version up to 13.0.0 with no fixed release. The app never calls
+      # ImageMath, and floorplan/image.py restricts Pillow to the PNG and JPEG decoders.
+      # tests/test_constraints.py fails once constraints.txt pins another Pillow, so that the
+      # ignore gets deleted then.
+      - run: pip-audit --requirement constraints.txt --no-deps --disable-pip --ignore-vuln CVE-2026-137940
 
   # Production runs on Alpine (musl, apk's python3) under OpenRC. This job runs the
   # same suite there. Keep the image and the Python guard in step with the server.
