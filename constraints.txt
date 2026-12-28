@@ -24,7 +24,7 @@ apscheduler==3.11.4
     # via lanscape-atlas (pyproject.toml)
 ast-serialize==0.13.1
     # via mypy
-asusrouter==1.21.4
+asusrouter==2.0.2
     # via lanscape-atlas (pyproject.toml)
 attrs==26.1.0
     # via
@@ -49,7 +49,7 @@ defusedxml==0.7.1
     # via lanscape-atlas (pyproject.toml)
 distlib==0.4.5
     # via virtualenv
-fastapi==0.168.3
+fastapi==0.168.4
     # via lanscape-atlas (pyproject.toml)
 filelock==4.7.0
     # via
@@ -70,11 +70,11 @@ hatchling==1.33.0
     # via lanscape-atlas (pyproject.toml)
 httpcore==1.0.9
     # via httpx
-httpcore2==2.18.1 ; sys_platform != 'emscripten'
+httpcore2==2.18.2 ; sys_platform != 'emscripten'
     # via httpx2
 httpx==0.29.0
     # via lanscape-atlas (pyproject.toml)
-httpx2==2.18.1
+httpx2==2.18.2
     # via mcp
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
@@ -100,15 +100,15 @@ librt==0.17.0 ; platform_python_implementation != 'PyPy'
     # via mypy
 markupsafe==3.0.4
     # via jinja2
-mcp==2.4.0
+mcp==2.4.1
     # via lanscape-atlas (pyproject.toml)
-mcp-types==2.4.0
+mcp-types==2.4.1
     # via mcp
 multidict==7.3.0
     # via
     #   aiohttp
     #   yarl
-mypy==2.4.1
+mypy==2.5.0
     # via lanscape-atlas (pyproject.toml)
 mypy-extensions==1.2.0
     # via
@@ -154,7 +154,7 @@ pydantic==2.14.4
     #   mcp-types
 pydantic-core==2.50.5
     # via pydantic
-pygments==2.21.0
+pygments==2.21.1
     # via pytest
 pyjwt==2.15.1
     # via mcp
@@ -164,7 +164,7 @@ pytest==9.2.0
     #   pytest-asyncio
 pytest-asyncio==1.5.0
     # via lanscape-atlas (pyproject.toml)
-python-discovery==1.9.15
+python-discovery==1.9.16
     # via virtualenv
 python-multipart==0.0.37
     # via
@@ -178,7 +178,7 @@ referencing==0.37.0
     # via
     #   jsonschema
     #   jsonschema-specifications
-rpds-py==2026.9.1
+rpds-py==2026.12.2
     # via
     #   jsonschema
     #   referencing
