@@ -24,7 +24,7 @@ dependencies = [
     # regenerated constraints.txt.
     "asusrouter>=1.21.3,<1.22",
     "zeroconf>=0.151.5",
-    "mcp>=2.3.0,<3",
+    "mcp>=2.4,<3",
     "aiohttp",
     "tzlocal>=5",
     "Pillow",
