@@ -1170,6 +1170,9 @@ Neither tool detects bare 12-hex-digit MACs without separators (for example
 
 ## Known limitations
 
+What has not been seen on real equipment is listed, with a step to check each claim, in
+[HARDWARE_VALIDATION.md](HARDWARE_VALIDATION.md).
+
 - IPv4 only.
 - Links behind unmanaged switches cannot be discovered; draw them manually in the
   Topology view.

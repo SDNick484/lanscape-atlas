@@ -26,6 +26,7 @@ ignore_paths = [
     ".pre-commit-config.yaml",
     "CHANGELOG.md",
     "CLAUDE.md",
+    "HARDWARE_VALIDATION.md",
     "README.md",
     "deploy/esphome",
     "deploy/overrides.example.toml",
