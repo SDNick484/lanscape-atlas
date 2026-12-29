@@ -172,6 +172,7 @@ check, the weekly vendor list refresh) is in [docs/deploy.md](docs/deploy.md#the
 | `lanscape-atlas migrate` | Create the data directory (mode 0700) and database; prints the DB path |
 | `lanscape-atlas serve [--host H] [--port P]` | Run the web app, API and MCP server |
 | `lanscape-atlas update-oui` | Download and validate the IEEE OUI vendor list |
+| `lanscape-atlas router-fingerprint` | Print the SHA-256 fingerprint of the router's certificate, for `[router] tls_sha256` (TLS handshake only, no login) |
 | `lanscape-atlas ingest-file FILE.json` | Ingest serialized observations (useful for demos and tests) |
 
 `serve` honors proxy headers from the addresses in `LANSCAPE_FORWARDED_ALLOW_IPS`
@@ -329,6 +330,7 @@ disable it.
 | `username` | `admin` | Router login |
 | `password` | empty | Router password |
 | `use_ssl` | `true` | Use HTTPS to the router |
+| `tls_sha256` | empty | SHA-256 fingerprint of the router's certificate; set, the password is sent only to a router that presents it. 64 hex digits, colons and upper case accepted. Needs `use_ssl = true`. See [The router's certificate](#the-routers-certificate) |
 
 `[notify]` turns on [notifications](#notifications); leave `url` empty or remove the
 table to turn them off.
@@ -545,6 +547,33 @@ with actor `claude` and can be undone from History). Rotate it by setting a new 
   a data directory the service user owns: see
   [Installer and service-account hardening](docs/deploy.md#installer-and-service-account-hardening).
 
+### The router's certificate
+
+The `asusrouter` collector signs in with the router's admin password on every poll. HTTPS
+(`use_ssl`) encrypts it, but the certificate is **not checked** by default: these routers
+sign their own, so any device on the LAN that can take over the router's address can
+collect the password. Pinning closes that. With `[router] tls_sha256` set, atlas compares
+the certificate on each new connection and sends nothing at all to any other one, and it
+never falls back to plain HTTP. Without it, atlas logs one warning at startup. With
+`use_ssl = false` the password travels unencrypted and there is no certificate to pin.
+
+To set it up, as the service user on the app host:
+
+```sh
+su -s /bin/sh lanscape -c '/opt/lanscape-atlas/venv/bin/lanscape-atlas router-fingerprint'
+```
+
+The command makes a TLS handshake with the configured router and prints the certificate's
+fingerprint; it sends no request and no password. Compare the output with the SHA-256
+fingerprint your browser shows for the router's page (in the certificate details), so that
+you do not pin an impostor. Then set `ROUTER_TLS_SHA256` in `setup.env` and run the
+installer again, or set `tls_sha256` in `config.toml` on a manual install and restart. In
+[release mode](#release-mode) the program is under `/opt/lanscape-atlas/current/venv`.
+
+A firmware update, a factory reset, or a renewed certificate can change the fingerprint.
+The `asusrouter` run then fails with "the router's certificate does not match". Read the
+new one and compare it in the browser again before you replace the old value.
+
 ### Response headers
 
 Every response carries `Content-Security-Policy` (`default-src 'self'`,
@@ -576,6 +605,7 @@ error, redacted) and the log, `/var/log/lanscape-atlas.log` on the Alpine instal
 | A deep scan finds nothing new, and the log says `deep scan of device N failed: CollectorError: nmap exited 1: NSE: failed to initialize the script engine` | nmap's script engine is missing. On Alpine: `apk add nmap-nselibs nmap-scripts`, or run `setup-alpine.sh` again, which installs them. No restart is needed. |
 | The Status page shows the `hubitat` collector failing | Check `url` is the hub's address only and that hub login security is off in Hubitat (Atlas does not log in). A hub that is restarting is refused for a poll or two and recovers by itself. See [Z-Wave (Hubitat)](#z-wave-hubitat). |
 | The Z-Wave hub node is not linked to a device | `url` has a host name, or no device holds that IPv4 address as its lease. Use the hub's IP address. |
+| The Status page says the router's certificate does not match the pinned one | A firmware update, a factory reset, or a renewed certificate changes it, and so does another device answering at the router's address. Run `lanscape-atlas router-fingerprint`, compare the result with what your browser shows, and only then update `ROUTER_TLS_SHA256`. See [The router's certificate](#the-routers-certificate). |
 | The router logs you out of its web UI | The ASUS collector uses the router's one admin session. Raise `interval_s` for `asusrouter` (the scripted install uses 300 s). |
 | Find says Home Assistant is unreachable | See [docs/bluetooth.md](docs/bluetooth.md#connecting-to-home-assistant) for the log line to look for. Check the URL (scheme, host and port) and that the token is from an administrator account. |
 | The installer exits with status 3 | A private repository: it printed a deploy key. Add it under the repository's Deploy keys and run the script again. |

@@ -24,7 +24,7 @@ apscheduler==3.11.4
     # via lanscape-atlas (pyproject.toml)
 ast-serialize==0.13.1
     # via mypy
-asusrouter==1.21.4
+asusrouter==2.0.3
     # via lanscape-atlas (pyproject.toml)
 attrs==26.1.0
     # via

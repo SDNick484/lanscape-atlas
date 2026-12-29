@@ -42,6 +42,9 @@ host = "192.0.2.1"
 username = "admin"
 password = ""
 use_ssl = true
+# SHA-256 fingerprint of the router's certificate, from `lanscape-atlas router-fingerprint`.
+# Set, the login is sent only to a router that presents it. Needs use_ssl = true.
+# tls_sha256 = ""
 
 # Optional: uncomment to enable Bluetooth via Home Assistant. Left commented here because
 # a non-empty url requires a long-lived access token (here or in LANSCAPE_HA_TOKEN).

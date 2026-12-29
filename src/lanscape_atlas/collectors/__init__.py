@@ -8,6 +8,7 @@ not pull in aiohttp/asusrouter/zeroconf.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -17,6 +18,8 @@ from lanscape_atlas.config import CollectorSettings, Settings
 if TYPE_CHECKING:
     from lanscape_atlas.service import Service
 
+log = logging.getLogger(__name__)
+
 Builder = Callable[[Settings, "Service", CollectorSettings], Collector | None]
 
 
@@ -25,6 +28,13 @@ def _asusrouter(settings: Settings, service: Service, cs: CollectorSettings) -> 
         return None
     from lanscape_atlas.collectors.asusrouter import AsusRouterCollector
 
+    # With use_ssl off there is no certificate to check, and a pin would be refused.
+    if settings.router.use_ssl and not settings.router.tls_sha256:
+        log.warning(
+            "asusrouter: the router's certificate is not checked; set router.tls_sha256"
+            " (ROUTER_TLS_SHA256 in setup.env) to the output of"
+            " `lanscape-atlas router-fingerprint`"
+        )
     return AsusRouterCollector(settings.router, timeout_s=cs.timeout_s)
 
 

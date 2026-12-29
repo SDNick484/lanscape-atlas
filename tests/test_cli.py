@@ -6,6 +6,7 @@ import asyncio
 import io
 import logging
 import os
+import socket
 import stat
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -14,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from helpers.tls import RecordingServer, server_context
 from lanscape_atlas import cli
 from lanscape_atlas.cli import main
 from lanscape_atlas.oui import OuiDB
@@ -449,3 +451,81 @@ def test_restore_rejects_non_archive_and_missing(data_dir: Path, tmp_path: Path,
     _tar(empty, [("manifest.json", b"{}", None)])
     assert main(["restore", str(empty)]) == 1
     assert _marker(data_dir) == "before"
+
+
+def _router_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    monkeypatch.setenv("LANSCAPE_DATA_DIR", str(tmp_path))
+    (tmp_path / "config.toml").write_text(f"[router]\n{body}", encoding="utf-8")
+
+
+@pytest.mark.parametrize("pin", ["", 'tls_sha256 = "' + "ab" * 32 + '"'], ids=["unset", "wrong"])
+async def test_router_fingerprint_prints_it_and_sends_nothing(
+    pin: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    context, sha256 = server_context(tmp_path)
+    _router_config(tmp_path, monkeypatch, f'host = "127.0.0.1"\npassword = "s3cret-pw"\n{pin}\n')
+    async with RecordingServer(context) as server:
+        # The port the library would use for HTTPS; here the test server's.
+        monkeypatch.setattr("asusrouter.const.DEFAULT_PORT_HTTPS", server.port)
+        assert await asyncio.to_thread(main, ["router-fingerprint"]) == 0
+    out = capsys.readouterr().out.strip()
+    assert out == ":".join(sha256[n : n + 2] for n in range(0, 64, 2)).upper()
+    assert server.connections == 1 and server.received == b""
+
+
+def test_router_fingerprint_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        closed = s.getsockname()[1]
+    _router_config(tmp_path, monkeypatch, 'host = "127.0.0.1"\n')
+    monkeypatch.setattr("asusrouter.const.DEFAULT_PORT_HTTPS", closed)
+    assert main(["router-fingerprint"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and len(captured.err.strip().splitlines()) == 1
+    assert "router-fingerprint failed" in captured.err
+
+
+def test_router_fingerprint_timeout_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def slow(host: str) -> str:
+        raise TimeoutError
+
+    _router_config(tmp_path, monkeypatch, 'host = "192.0.2.1"\n')
+    monkeypatch.setattr("lanscape_atlas.collectors.asusrouter.async_fetch_fingerprint", slow)
+    assert main(["router-fingerprint"]) == 1
+    assert "timed out" in capsys.readouterr().err
+
+
+async def test_fingerprint_fetch_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server that accepts and never answers the handshake cannot hang the command."""
+    from lanscape_atlas.collectors.asusrouter import async_fetch_fingerprint
+
+    async with RecordingServer() as silent:
+        monkeypatch.setattr("asusrouter.const.DEFAULT_PORT_HTTPS", silent.port)
+        with pytest.raises(TimeoutError):
+            await async_fetch_fingerprint("127.0.0.1", timeout_s=0.3)
+
+
+@pytest.mark.parametrize(
+    ("body", "needle"),
+    [
+        ('host = ""\n', "no router is configured"),
+        ('host = "192.0.2.1"\nuse_ssl = false\n', "router.use_ssl"),
+    ],
+)
+def test_router_fingerprint_without_anything_to_read(
+    body: str,
+    needle: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _router_config(tmp_path, monkeypatch, body)
+    assert main(["router-fingerprint"]) == 1
+    assert needle in capsys.readouterr().err

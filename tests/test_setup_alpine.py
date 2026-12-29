@@ -363,6 +363,75 @@ def test_setup_env_example_documents_hubitat() -> None:
     assert "security" in block.lower() and "off" in block.lower()
 
 
+PIN = "0f" * 32
+PIN_COLONS = ":".join(["0F"] * 32)
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("given", [PIN, PIN_COLONS], ids=["plain", "colons"])
+def test_render_with_router_pin(shell: list[str], given: str, tmp_path: Path) -> None:
+    proc, out = render(shell, tmp_path, {**BASE_ENV, "ROUTER_TLS_SHA256": given})
+    assert proc.returncode == 0, proc.stderr
+    assert tomllib.loads(out.read_text(encoding="utf-8"))["router"]["tls_sha256"] == PIN
+    settings = load_settings(out, env={})
+    assert settings.router is not None and settings.router.tls_sha256 == PIN
+
+
+@pytest.mark.parametrize("change", [{}, {"ROUTER_TLS_SHA256": ""}], ids=["absent", "empty"])
+def test_render_without_router_pin(change: dict[str, str], tmp_path: Path) -> None:
+    proc, out = render(["sh"], tmp_path, {**BASE_ENV, **change})
+    assert proc.returncode == 0, proc.stderr
+    assert "tls_sha256" not in tomllib.loads(out.read_text(encoding="utf-8"))["router"]
+
+
+def test_render_router_pin_without_a_router_is_not_written(tmp_path: Path) -> None:
+    env = {**BASE_ENV, "ROUTER_HOST": "", "ROUTER_TLS_SHA256": PIN}
+    proc, out = render(["sh"], tmp_path, env)
+    assert proc.returncode == 0, proc.stderr
+    assert "ROUTER_TLS_SHA256 is not used" in proc.stdout
+    assert "tls_sha256" not in tomllib.loads(out.read_text(encoding="utf-8"))["router"]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize(
+    "value",
+    [PIN[:-1], PIN + "0", "zz" * 32, PIN[:2] + ":" + PIN[2:], PIN_COLONS + ":", "$(id) " + PIN],
+    ids=["short", "long", "not-hex", "one-colon", "trailing-colon", "junk"],
+)
+def test_malformed_router_pin_is_refused_without_printing_it(
+    shell: list[str], value: str, tmp_path: Path
+) -> None:
+    proc, out = render(shell, tmp_path, {**BASE_ENV, "ROUTER_TLS_SHA256": value})
+    assert proc.returncode != 0 and not out.exists()
+    assert "ROUTER_TLS_SHA256 must be" in proc.stderr
+    assert value not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("host", ["192.0.2.1", ""], ids=["router", "no-router"])
+def test_router_pin_without_ssl_is_refused(host: str, tmp_path: Path) -> None:
+    env = {**BASE_ENV, "ROUTER_HOST": host, "ROUTER_USE_SSL": "false", "ROUTER_TLS_SHA256": PIN}
+    proc, out = render(["sh"], tmp_path, env)
+    assert proc.returncode != 0 and not out.exists()
+    assert "ROUTER_TLS_SHA256 needs HTTPS" in proc.stderr
+    assert PIN not in proc.stdout + proc.stderr
+
+
+def test_router_pin_second_run_changes_nothing(tmp_path: Path) -> None:
+    env = {**BASE_ENV, "ROUTER_TLS_SHA256": PIN_COLONS}
+    conf = conf_path(tmp_path)
+    for _ in range(2):
+        proc = write_conf(["sh"], tmp_path, env, conf)
+        assert proc.returncode == 0, proc.stderr
+        assert "hand edit" not in proc.stdout + proc.stderr
+    assert tomllib.loads(conf.read_text(encoding="utf-8"))["router"]["tls_sha256"] == PIN
+    assert backups(conf) == []
+
+
+def test_setup_env_example_documents_router_pin() -> None:
+    text = (ROOT / "deploy" / "setup.env.example").read_text(encoding="utf-8")
+    assert "# ROUTER_TLS_SHA256=" in text and "router-fingerprint" in text
+
+
 def test_setup_env_example_documents_home_assistant() -> None:
     text = (ROOT / "deploy" / "setup.env.example").read_text()
     for key in ("HA_URL", "HA_TOKEN", "HA_VERIFY_TLS"):

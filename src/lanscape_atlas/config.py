@@ -46,7 +46,7 @@ _TOP_KEYS = frozenset(
     }
 )
 _TABLE_KEYS: dict[str, frozenset[str]] = {
-    "router": frozenset({"host", "username", "password", "use_ssl"}),
+    "router": frozenset({"host", "username", "password", "use_ssl", "tls_sha256"}),
     "home_assistant": frozenset({"url", "token", "verify_tls"}),
     "bluetooth": frozenset({"retention_days", "flush_s", "snapshot_s", "candidate_min_rssi"}),
     "hubitat": frozenset({"url", "retention_days"}),
@@ -63,6 +63,8 @@ class RouterSettings:
     username: str
     password: str = field(repr=False)
     use_ssl: bool = True
+    # SHA-256 of the router's certificate, 64 lower-case hex digits; None = not checked.
+    tls_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,8 @@ NOTIFY_KINDS = ("webhook", "ntfy")
 NOTIFY_EVENTS = ("new_device", "online", "offline")
 _NTFY_TOPIC = re.compile(r"[-_A-Za-z0-9]{1,64}")
 _HHMM = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
+# A SHA-256 fingerprint: 64 hex digits, or 32 pairs joined by colons as browsers show it.
+_SHA256 = re.compile(r"[0-9A-Fa-f]{64}|(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}")
 
 
 @dataclass(frozen=True)
@@ -351,6 +355,23 @@ def _notify_settings(raw: Mapping[str, Any], env: Mapping[str, str]) -> NotifySe
     )
 
 
+def _router_pin(rt: Mapping[str, Any], use_ssl: bool) -> str | None:
+    """``[router] tls_sha256`` normalised to lower-case hex without colons; empty -> None."""
+    value: str = _get(rt, "tls_sha256", str, "", "router.").strip()
+    if not value:
+        return None
+    if not _SHA256.fullmatch(value):
+        raise ValueError(
+            "config key 'router.tls_sha256' must be a SHA-256 fingerprint: 64 hex digits, "
+            "with or without colons"
+        )
+    if not use_ssl:
+        raise ValueError(
+            "config key 'router.tls_sha256' needs HTTPS: remove it, or set router.use_ssl = true"
+        )
+    return value.replace(":", "").lower()
+
+
 def load_settings(path: Path | None = None, env: Mapping[str, str] = os.environ) -> Settings:
     default_dir = Path(env.get("LANSCAPE_DATA_DIR") or DEFAULT_DATA_DIR)
     cfg_path = path if path is not None else default_dir / "config.toml"
@@ -364,12 +385,15 @@ def load_settings(path: Path | None = None, env: Mapping[str, str] = os.environ)
     router: RouterSettings | None = None
     rt = _table(raw, "router")
     host = _get(rt, "host", str, "", "router.")
+    use_ssl = _get(rt, "use_ssl", bool, True, "router.")
+    tls_sha256 = _router_pin(rt, use_ssl)  # checked even while the collector is off
     if host:
         router = RouterSettings(
             host=host,
             username=_get(rt, "username", str, "admin", "router."),
             password=env.get("LANSCAPE_ROUTER_PASSWORD", _get(rt, "password", str, "", "router.")),
-            use_ssl=_get(rt, "use_ssl", bool, True, "router."),
+            use_ssl=use_ssl,
+            tls_sha256=tls_sha256,
         )
 
     home_assistant: HomeAssistantSettings | None = None

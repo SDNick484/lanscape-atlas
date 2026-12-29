@@ -211,6 +211,7 @@ ROUTER_HOST=""
 ROUTER_USER="admin"
 ROUTER_PASSWORD=""
 ROUTER_USE_SSL="true"
+ROUTER_TLS_SHA256=""
 API_TOKEN=""
 SCAN_INTERFACE=""
 BIND_HOST=""
@@ -510,6 +511,7 @@ load_env() {
 		ROUTER_USER) ROUTER_USER=$val ;;
 		ROUTER_PASSWORD) ROUTER_PASSWORD=$val ;;
 		ROUTER_USE_SSL) ROUTER_USE_SSL=$val ;;
+		ROUTER_TLS_SHA256) ROUTER_TLS_SHA256=$val ;;
 		API_TOKEN) API_TOKEN=$val ;;
 		SCAN_INTERFACE) SCAN_INTERFACE=$val ;;
 		BIND_HOST) BIND_HOST=$val ;;
@@ -583,6 +585,12 @@ notify_events_ok() {
 	[ "$ne_seen" = 1 ]
 }
 
+# is_sha256 VALUE: 64 hex digits, or 32 pairs joined by colons (the same as
+# lanscape_atlas.config). VALUE goes to grep on stdin, never on a command line.
+is_sha256() {
+	printf '%s\n' "$1" | grep -Eqx '[0-9A-Fa-f]{64}|([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}'
+}
+
 validate_env() {
 	[ -n "$REPO_URL" ] || problem "REPO_URL is required"
 	case $REPO_URL in
@@ -617,6 +625,12 @@ validate_env() {
 	true | false) ;;
 	*) problem "ROUTER_USE_SSL must be true or false" ;;
 	esac
+	if [ -n "$ROUTER_TLS_SHA256" ]; then
+		is_sha256 "$ROUTER_TLS_SHA256" ||
+			problem "ROUTER_TLS_SHA256 must be a SHA-256 fingerprint: 64 hex digits, with or without colons"
+		[ "$ROUTER_USE_SSL" != false ] ||
+			problem "ROUTER_TLS_SHA256 needs HTTPS: remove it, or set ROUTER_USE_SSL=true"
+	fi
 	if [ -n "$ROUTER_HOST" ]; then
 		[ -n "$ROUTER_USER" ] || problem "ROUTER_USER is required when ROUTER_HOST is set"
 		[ -n "$ROUTER_PASSWORD" ] || problem "ROUTER_PASSWORD is required when ROUTER_HOST is set"
@@ -753,7 +767,7 @@ render_config() {
 		CFG_BIND_HOST=$BIND_HOST CFG_BIND_PORT=$BIND_PORT CFG_SCAN_INTERFACE=$SCAN_INTERFACE \
 		CFG_RETENTION_DAYS=$RETENTION_DAYS CFG_ALLOWED_HOSTS=$ALLOWED_HOSTS CFG_API_TOKEN=$API_TOKEN \
 		CFG_ROUTER_HOST=$ROUTER_HOST CFG_ROUTER_USER=$ROUTER_USER CFG_ROUTER_PASSWORD=$ROUTER_PASSWORD \
-		CFG_ROUTER_USE_SSL=$ROUTER_USE_SSL CFG_ASUS_INTERVAL=$ASUSROUTER_INTERVAL_S \
+		CFG_ROUTER_USE_SSL=$ROUTER_USE_SSL CFG_ROUTER_TLS_SHA256=$ROUTER_TLS_SHA256 CFG_ASUS_INTERVAL=$ASUSROUTER_INTERVAL_S \
 		CFG_HA_URL=$HA_URL CFG_HA_TOKEN=$HA_TOKEN CFG_HA_VERIFY_TLS=$HA_VERIFY_TLS \
 		CFG_BLE_MIN_RSSI=$BLE_CANDIDATE_MIN_RSSI \
 		CFG_NOTIFY_URL=$NOTIFY_URL CFG_NOTIFY_KIND=$NOTIFY_KIND CFG_NOTIFY_SECRET=$NOTIFY_SECRET \
@@ -788,6 +802,7 @@ SETUP_ENV_KEYS = {
     "router.username": "ROUTER_USER",
     "router.password": "ROUTER_PASSWORD",
     "router.use_ssl": "ROUTER_USE_SSL",
+    "router.tls_sha256": "ROUTER_TLS_SHA256",
     "collectors.asusrouter.interval_s": "ASUSROUTER_INTERVAL_S",
     "home_assistant.url": "HA_URL",
     "home_assistant.token": "HA_TOKEN",
@@ -1024,6 +1039,11 @@ set_key("router", "host", lit(env["CFG_ROUTER_HOST"]))
 set_key("router", "username", lit(env["CFG_ROUTER_USER"] if router_on else "admin"))
 set_key("router", "password", lit(env["CFG_ROUTER_PASSWORD"] if router_on else ""))
 set_key("router", "use_ssl", env["CFG_ROUTER_USE_SSL"])
+router_pin = env["CFG_ROUTER_TLS_SHA256"].replace(":", "").lower()  # validate_env checked it
+if router_on and router_pin:
+    set_key("router", "tls_sha256", lit(router_pin), commented=True)
+elif router_pin:
+    print("ROUTER_TLS_SHA256 is not used: ROUTER_HOST is empty")
 set_key("collectors.asusrouter", "interval_s", str(int(env["CFG_ASUS_INTERVAL"])))
 
 # The example ships [home_assistant] commented out (a URL without a token is an error).
@@ -1165,6 +1185,8 @@ if cfg["router"]["host"] != env["CFG_ROUTER_HOST"] or (
     router_on and cfg["router"]["password"] != env["CFG_ROUTER_PASSWORD"]
 ):
     sys.exit("rendered config.toml does not round-trip: router")
+if cfg["router"].get("tls_sha256") != ((router_pin or None) if router_on else None):
+    sys.exit("rendered config.toml does not round-trip: router.tls_sha256")
 want_interval = None if asus_cron else int(env["CFG_ASUS_INTERVAL"])
 if cfg["collectors"]["asusrouter"].get("interval_s") != want_interval:
     sys.exit("rendered config.toml does not round-trip: collectors.asusrouter.interval_s")
