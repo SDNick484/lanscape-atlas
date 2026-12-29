@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import io
+
 import pytest
 
 from helpers.plan import jpeg_bytes, png_bytes, svg_bytes
+from lanscape_atlas.errors import Invalid
 from lanscape_atlas.floorplan.image import (
     MAX_BYTES,
     MAX_PIXELS,
@@ -104,3 +107,38 @@ def test_rejects_png_over_pixel_cap_without_warning_filter() -> None:
 def test_accepts_png_just_under_pixel_cap() -> None:
     assert 7000 * 7000 <= MAX_PIXELS
     assert read_dimensions(png_bytes(7000, 7000), "png") == (7000, 7000)
+
+
+def _image_named(fmt: str, ext: str) -> bytes:
+    """Bytes of a real image in ``fmt``, to be uploaded under the wrong ``ext``."""
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (10, 10), (200, 220, 240)).save(buf, format=fmt)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("fmt", "ext"),
+    [("TIFF", "png"), ("GIF", "png"), ("JPEG", "png"), ("PNG", "jpg")],
+)
+def test_wrong_format_is_refused_as_invalid(fmt: str, ext: str) -> None:
+    with pytest.raises(Invalid):
+        read_dimensions(_image_named(fmt, ext), ext)
+
+
+def test_tiff_bytes_named_png_never_reach_the_tiff_decoder(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # Without formats=, Pillow tries every decoder, TIFF included, before the format check.
+    from PIL import TiffImagePlugin
+
+    entered: list[bool] = []
+    real_open = TiffImagePlugin.TiffImageFile._open
+
+    def recording_open(self):  # type: ignore[no-untyped-def]
+        entered.append(True)
+        return real_open(self)
+
+    monkeypatch.setattr(TiffImagePlugin.TiffImageFile, "_open", recording_open)
+    with pytest.raises(Invalid):
+        read_dimensions(_image_named("TIFF", "png"), "png")
+    assert entered == []

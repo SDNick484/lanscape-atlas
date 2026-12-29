@@ -21,8 +21,9 @@
 #   3. deploys a commit that cannot start (C) and sees the deployer put B back by itself
 #   4. removes what the plain install left in /opt/lanscape-atlas and checks that a restart
 #      still serves B and that the weekly update-oui job runs the release; then changes
-#      setup.env and checks that the installer rewrites config.toml and restarts the service,
-#      still on B, without touching the releases
+#      setup.env and overrides.toml and checks that the installer rewrites config.toml and
+#      restarts the service, still on B, without touching the releases; then that a value the
+#      app refuses changes nothing
 # Prints "ALL OK" last. It tests the commit that is checked out (HEAD), not uncommitted changes.
 # What it cannot show: OpenRC as PID 1, the real LAN and router, and the real settings and data.
 # It needs the network for Alpine's and Python's package indexes (and tries the IEEE vendor
@@ -34,23 +35,17 @@ HA_DEPLOY_REPO=https://github.com/SDNick484/ha-deploy
 HA_DEPLOY_SHA=d15fa2a3da2618e81332dfb9efc6d25397aa8ba5
 
 ID=lanscape-atlas
-SERVICE=lanscape-atlas
-SVC_USER=lanscape
-DEST=/opt/lanscape-atlas
-ENV_FILE=/etc/lanscape-atlas/setup.env
-DATA=/var/lib/lanscape-atlas
-CONF=$DATA/config.toml
-PORT=8720
 CHECKOUT=/srv/apps/lanscape-atlas
 ORIGIN=/srv/origin/lanscape-atlas.git
 WORK=/srv/origin/work
 STATE=/var/lib/ha-deploy-status/$ID.json
-LOG=/var/log/lanscape-atlas.log
 JOB=/etc/periodic/weekly/lanscape-atlas-update-oui
-# What REPO_URL names; git is told to fetch it from the local origin instead.
-REPO_URL=https://github.com/SDNick484/lanscape-atlas.git
+OVERRIDES=/etc/lanscape-atlas/overrides.toml
+# What the two rehearsals share: paths, checks, OpenRC in the container.
+REHEARSAL="Release rehearsal"
+# shellcheck source-path=SCRIPTDIR source=rehearse-lib.sh
+. "$(dirname "$0")/rehearse-lib.sh"
 
-step() { printf '\n==== %s\n' "$*"; }
 dump() {
 	# shellcheck disable=SC2012  # newest two by mtime; the deployer names these logs
 	for f in $(ls -t /var/log/ha-deploy/$ID/*.log 2>/dev/null | head -n 2); do
@@ -60,54 +55,13 @@ dump() {
 	[ -f "$STATE" ] && { printf '\n---- %s\n' "$STATE"; cat "$STATE"; }
 	return 0
 }
-fail() {
-	printf '\nFAIL: %s\n' "$*" >&2
-	echo "::error title=Release rehearsal failed::$*"
-	dump
-	exit 1
-}
-ok() { printf 'ok: %s\n' "$*"; }
 as_deploy() { su -s /bin/sh deploy -c "cd / && $*"; }
 git_deploy() { as_deploy "git -c user.name=Rehearsal -c user.email=rehearsal@example.com $*"; }
-health_commit() {   # health_commit [URL]
-	curl -s -m 5 "${1:-$HEALTH}" 2>/dev/null |
-		python3 -c 'import json, sys; print(json.load(sys.stdin).get("commit") or "")' 2>/dev/null || true
-}
-wait_commit() {
-	for _ in $(seq 150); do [ "$(health_commit)" = "$1" ] && return 0; sleep 0.2; done
-	return 1
-}
 state() { python3 -c 'import json, sys; print(eval(sys.argv[2], {"s": json.load(open(sys.argv[1]))}))' "$STATE" "$1"; }
-# The pid of the service's python, from /proc (busybox ps cuts long command lines short). The
-# supervisor's own command line also holds the arguments, so it is left out by name.
-server_pid() {
-	for d in /proc/[0-9]*; do
-		line=$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null) || continue
-		case $line in supervise-daemon* | */supervise-daemon*) continue ;; esac
-		if printf '%s\n' "$line" | grep -q -- ' -m lanscape_atlas serve'; then
-			echo "${d#/proc/}"
-			return 0
-		fi
-	done
-	return 0
-}
-# What the service really runs: its interpreter and its working directory, both resolved (the
-# container needs CAP_SYS_PTRACE for these: see the top).
-server_exe() {
-	pid=$(server_pid)
-	[ -n "$pid" ] || return 0
-	readlink "/proc/$pid/exe" 2>/dev/null || true
-}
-server_cwd() {
-	pid=$(server_pid)
-	[ -n "$pid" ] || return 0
-	readlink "/proc/$pid/cwd" 2>/dev/null || true
-}
 runs_release() {   # runs_release SHA: the interpreter is the release's copy, and so is the cwd
 	case $(server_exe) in "$DEST/releases/$1/venv/bin/python"*) ;; *) return 1 ;; esac
 	[ "$(server_cwd)" = "$DEST/releases/$1" ]
 }
-where() { echo "'$(server_exe)' in '$(server_cwd)'"; }
 markers() {
 	grep -q '^# rehearsal marker$' $ENV_FILE || fail "$1 lost the marker in $ENV_FILE"
 	[ "$(su-exec $SVC_USER cat $DATA/marker)" = marker ] || fail "$1 lost the marker in $DATA"
@@ -123,20 +77,7 @@ installer() {   # installer LOGNAME: run the installer from the commit under tes
 	sh /src/deploy/setup-alpine.sh >"/tmp/$1.log" 2>&1 || { cat "/tmp/$1.log"; fail "the installer failed ($1)"; }
 }
 
-step "What the host already has: OpenRC, git, curl"
-apk add --no-cache openrc git curl su-exec python3 >/dev/null
-# OpenRC in a container: it needs to believe it has booted, and that the network (which the
-# service `need`s) is provided by the host
-printf 'rc_sys="docker"\nrc_provide="loopback net"\n' >>/etc/rc.conf
-mkdir -p /run/openrc && touch /run/openrc/softlevel
-capeff=$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)
-python3 -c 'import sys; c = int(sys.argv[1], 16); sys.exit(0 if c >> 12 & 1 and c >> 19 & 1 else 1)' "$capeff" ||
-	fail "run the container with --cap-add NET_ADMIN --cap-add SYS_PTRACE (see the top of this file)"
-IP=$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1 | head -n 1)
-[ -n "$IP" ] || fail "eth0 has no IPv4 address"
-# The registry's health URL: the address the service listens on (BIND_HOST below). With
-# BIND_HOST set to the LAN address, as setup.env.example says, loopback does not answer.
-HEALTH=http://$IP:$PORT/healthz
+prepare_host
 
 step "ha-deploy at ${HA_DEPLOY_SHA%"${HA_DEPLOY_SHA#???????}"}"
 git clone -q "$HA_DEPLOY_REPO" /tmp/ha-deploy
@@ -259,8 +200,12 @@ ok "the weekly update-oui job runs $DEST/current"
 before=$(releases_print)
 pid=$(server_pid)
 echo 'RETENTION_DAYS=5' >>$ENV_FILE
+printf '[bluetooth]\nflush_s = 45\n' >$OVERRIDES
+chmod 600 $OVERRIDES
+echo "RETENTION_DAYS=5 in ${ENV_FILE##*/} and bluetooth.flush_s = 45 in ${OVERRIDES##*/}"
 installer setup-4
 grep -q 'observation_retention_days = 5' $CONF || fail "the installer did not render RETENTION_DAYS into $CONF"
+grep '^flush_s = 45$' $CONF || fail "the installer did not render $OVERRIDES into $CONF"
 grep -q 'config.toml changed' /tmp/setup-4.log || { cat /tmp/setup-4.log; fail "the installer did not restart for the new config.toml"; }
 wait_commit "$B" || fail "after the installer health reports '$(health_commit)', expected B"
 [ "$(server_pid)" != "$pid" ] || fail "the installer did not restart the service"
@@ -269,7 +214,19 @@ runs_release "$B" || fail "after the installer the service runs $(where)"
 [ "$(dest_holds)" = "current releases " ] || fail "the installer put something in $DEST: $(dest_holds)"
 cmp -s /etc/init.d/$SERVICE $DEST/current/deploy/openrc/lanscape-atlas || fail "the installer replaced the init script"
 markers "the installer"
-ok "a config change restarts the service on B, and the releases and init script stay as they are"
+ok "a changed setup.env and overrides.toml restart the service on B, and the releases and init script stay as they are"
+
+echo "flush_s = -918273 in ${OVERRIDES##*/}: the release's own code must refuse it"
+pid=$(server_pid)
+conf_sum=$(sha256sum <$CONF)
+printf '[bluetooth]\nflush_s = -918273\n' >$OVERRIDES
+if sh /src/deploy/setup-alpine.sh >/tmp/setup-5.log 2>&1; then cat /tmp/setup-5.log; fail "the installer accepted a value the app refuses"; fi
+grep 'the app refuses the value of bluetooth.flush_s' /tmp/setup-5.log || { cat /tmp/setup-5.log; fail "the installer did not name the refused key"; }
+if grep -q 918273 /tmp/setup-5.log; then fail "the installer printed the refused value"; fi
+[ "$(sha256sum <$CONF)" = "$conf_sum" ] || fail "a refused value changed $CONF"
+[ "$(server_pid)" = "$pid" ] || fail "a refused value restarted the service"
+[ "$(health_commit)" = "$B" ] || fail "after a refused value health reports '$(health_commit)', expected B"
+ok "a value the app refuses leaves config.toml and the running service alone"
 
 rc-service $SERVICE stop >/dev/null
 printf '\nALL OK\n'

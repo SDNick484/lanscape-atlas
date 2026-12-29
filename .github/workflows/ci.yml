@@ -27,8 +27,10 @@ jobs:
       matrix:
         python-version: ["3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -52,8 +54,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -74,8 +78,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -93,8 +99,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -104,9 +112,15 @@ jobs:
       - run: pip install pip-audit
       # The pinned set (constraints.txt) is what the tests and production install, so that is
       # what is audited. --no-deps: every dependency, direct or not, has its own pin there.
-      # A new advisory fails this job until the scheduled constraints.yml run (or a manual
-      # run of it) moves the pin.
-      - run: pip-audit --requirement constraints.txt --no-deps --disable-pip
+      # A new advisory fails this job until a fixed release exists and the constraints.yml run
+      # (or a manual run of it) moves the pin to it. When no fixed release exists, the scheduled
+      # run cannot clear the advisory, so a reviewed ignore is the only way to keep this green.
+      # CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) is a Pillow ImageMath integer divide or modulo
+      # crash, covering every version up to 13.0.0 with no fixed release. The app never calls
+      # ImageMath, and floorplan/image.py restricts Pillow to the PNG and JPEG decoders.
+      # tests/test_constraints.py fails once constraints.txt pins another Pillow, so that the
+      # ignore gets deleted then.
+      - run: pip-audit --requirement constraints.txt --no-deps --disable-pip --ignore-vuln CVE-2026-137940
 
   # Production runs on Alpine (musl, apk's python3) under OpenRC. This job runs the
   # same suite there. Keep the image and the Python guard in step with the server.
@@ -123,7 +137,9 @@ jobs:
       # something deploy/setup-alpine.sh installs on the server.
       - name: Install system packages (as deploy/setup-alpine.sh does)
         run: apk add --no-cache git python3 py3-pip arp-scan nmap shellcheck curl
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Steps run as root but the workspace belongs to the runner user, so git refuses it
       # ("dubious ownership") once checkout's temporary safe.directory entry is gone.
       # check_leaks.py lists tracked files with `git ls-files`.
@@ -158,6 +174,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Rehearse the install, adopt, deploy, and rollback
         run: docker run --rm --cap-add NET_ADMIN --cap-add SYS_PTRACE -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh
+
+  # The installer's own upgrade and rollback: deploy/rehearse-upgrade.sh installs a fixed older
+  # commit, upgrades it to the commit under test, rolls back with --restore, and upgrades again,
+  # in its own container, so that this and the `release` job can fail separately.
+  # The capabilities are the ones the `release` job needs, for the same reasons.
+  rehearse-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The whole history: the older commit is installed from it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rehearse the upgrade, --restore, and a second upgrade
+        run: docker run --rm --cap-add NET_ADMIN --cap-add SYS_PTRACE -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse-upgrade.sh

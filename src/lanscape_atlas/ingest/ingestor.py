@@ -91,6 +91,9 @@ class Ingestor:
         # event loop (note_collector_run) and read from worker threads, hence the lock.
         self._sweep_lock = threading.Lock()
         self._sweep_waiting: set[str] = set()
+        # True while the last Hubitat poll had an empty rooms list (see zwave.apply_poll), so
+        # the warning is logged once per outage. Reset when rooms come back.
+        self._zwave_rooms_missing = False
         self._sweep_deadline: datetime | None = None
         # Z-Wave presence freeze (see set_zwave_frozen), under the same lock.
         self._zwave_frozen = False
@@ -199,6 +202,12 @@ class Ingestor:
         with write_transaction(self.conn, self.service.lock):
             applied = zwave.apply_poll(self.conn, self.service, poll)
             events = [*applied.events, *self._update_presence(None)]
+        if applied.rooms_missing and not self._zwave_rooms_missing:
+            log.warning(
+                "hubitat: the poll lists no Hubitat rooms; Z-Wave devices keep their places"
+                " until it does"
+            )
+        self._zwave_rooms_missing = applied.rooms_missing
         for event in events:
             self.events.publish(event)
         return IngestResult(

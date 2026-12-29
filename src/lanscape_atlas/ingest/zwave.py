@@ -69,6 +69,9 @@ class ZwaveApplied:
     created: set[int] = field(default_factory=set)  # device ids created by this poll
     updated: set[int] = field(default_factory=set)  # existing device ids present in the poll
     events: list[Event] = field(default_factory=list)
+    # True when the poll's rooms list was empty although rooms are known: the room information
+    # is treated as missing, so placement and the room hints were left as they were.
+    rooms_missing: bool = False
 
 
 def address(device_id: int) -> str:
@@ -98,17 +101,22 @@ def apply_poll(conn: sqlite3.Connection, service: Service, poll: HubitatPoll) ->
     applied = ZwaveApplied()
     baseline = conn.execute("SELECT 1 FROM interface WHERE kind = 'zwave' LIMIT 1").fetchone()
     announce = baseline is not None
+    rooms_missing = _rooms_missing(conn, poll)
+    applied.rooms_missing = rooms_missing
     batch_id = service.begin_batch(ACTOR)
 
     for device_id, node in devices.items():
-        iface_id, atlas_id = _upsert_interface(conn, applied, poll, device_id, node, at, announce)
+        iface_id, atlas_id = _upsert_interface(
+            conn, applied, poll, device_id, node, at, announce, rooms_missing
+        )
         _write_state(conn, iface_id, node, poll, at)
         _write_fields(service, batch_id, atlas_id, node)
 
     _mark_missing(conn, wanted, poll, at)
     _replace_ghosts(conn, poll, at)
     _upsert_rooms(conn, poll, at)
-    apply_placement(conn, service, batch_id, poll)
+    if not rooms_missing:
+        apply_placement(conn, service, batch_id, poll)
 
     if conn.execute("SELECT 1 FROM change WHERE batch_id = ? LIMIT 1", (batch_id,)).fetchone():
         return applied
@@ -130,6 +138,11 @@ def apply_placement(
     point or is roaming is left alone too: nothing here writes ``pos_x``, ``pos_y`` or
     ``roaming``, so moving it would strand its point in another room. When a device has
     more than one interface in the poll (it should not), the newest interface decides.
+
+    ``apply_poll`` skips this call when the poll's rooms list is empty while ``hubitat_room``
+    has rows (a hub that is restarting may answer that way). Devices then keep their place.
+    The accepted consequence: if the owner deletes every room in Hubitat, the devices keep
+    their last place in Atlas, and they move again only after a poll lists rooms.
     """
     hubitat_of = {address(device_id): device_id for device_id in _devices(poll)}
     room_of: dict[int, int | None] = {}
@@ -155,6 +168,13 @@ def apply_placement(
 
 
 # ---------------------------------------------------------------------- rejection
+
+
+def _rooms_missing(conn: sqlite3.Connection, poll: HubitatPoll) -> bool:
+    """True when the poll lists no rooms but Atlas already knows some (see ``apply_poll``)."""
+    if poll.rooms:
+        return False
+    return conn.execute("SELECT 1 FROM hubitat_room LIMIT 1").fetchone() is not None
 
 
 def _devices(poll: HubitatPoll) -> dict[int, ZwaveNode]:
@@ -190,15 +210,23 @@ def _upsert_interface(
     node: ZwaveNode,
     at: str,
     announce: bool,
+    rooms_missing: bool,
 ) -> tuple[int, int]:
-    """Create or refresh the interface for ``device_id``; returns (interface id, device id)."""
+    """Create or refresh the interface for ``device_id``; returns (interface id, device id).
+
+    While ``rooms_missing``, the stored ``hubitat_room_id`` hint is kept instead of the poll's.
+    """
     addr = address(device_id)
     vendor = poll.driver_of.get(device_id)
-    hints = _hints(node, poll.room_of.get(device_id))
     healthy = node.node_state == OK_STATE
     row = conn.execute(
-        "SELECT id, device_id FROM interface WHERE kind = 'zwave' AND address = ?", (addr,)
+        "SELECT id, device_id, hints FROM interface WHERE kind = 'zwave' AND address = ?",
+        (addr,),
     ).fetchone()
+    room_id = poll.room_of.get(device_id)
+    if rooms_missing and row is not None:
+        room_id = _stored_room_id(row["hints"])
+    hints = _hints(node, room_id)
     if row is None:
         # Creation is the first sighting, so both rows start at the poll time whatever the
         # node's state; from then on only a healthy node moves last_seen.
@@ -233,6 +261,12 @@ def _upsert_interface(
                 (at, row_id, at),
             )
     return iface_id, atlas_id
+
+
+def _stored_room_id(hints: str | None) -> int | None:
+    """The ``hubitat_room_id`` hint of a stored interface, or None when it has none."""
+    value = json.loads(hints or "{}").get("hubitat_room_id")
+    return int(value) if value is not None else None
 
 
 def _hints(node: ZwaveNode, room_id: int | None) -> str:

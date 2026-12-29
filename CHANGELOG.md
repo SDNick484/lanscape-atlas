@@ -131,3 +131,20 @@ Everything on `main` so far, by build phase.
   into fixtures: device names to `Light N`, room names to `Room A`, ids renumbered from 101.
 - Documentation: a Z-Wave (Hubitat) section in the README, a release-mode note for changing
   settings, and the `[hubitat]` configuration table.
+
+### Maintenance and fixes after phase 5
+
+- Floor plan uploads are read by the one Pillow decoder for their claimed format (PNG or JPEG),
+  so a file of another format is refused without running any other decoder. The `pip-audit` job
+  ignores CVE-2026-137940 (Pillow `ImageMath`, not used by the app) until a test sees the Pillow
+  pin move.
+- A Hubitat poll with an empty rooms list no longer unplaces Z-Wave devices: their places and
+  room hints are kept, and one warning is logged until rooms return.
+- Installer: an upgrade run from the installed checkout
+  (`/opt/lanscape-atlas/src/deploy/setup-alpine.sh`) now continues with the setup script of the
+  version it checked out, as a run from a copy always did. Before, the older script installed the
+  newer code. The first upgrade to this version from the checkout still runs the older script.
+- A scripted install, also under release mode, can change every documented setting. Those without
+  a `setup.env` key go in the optional `/etc/lanscape-atlas/overrides.toml`, in the format of
+  `config.toml` (`deploy/overrides.example.toml`). The installer has the new code load the
+  settings before it stops the service, so a value the app refuses no longer causes downtime.

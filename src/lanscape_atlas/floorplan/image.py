@@ -11,7 +11,7 @@ from pathlib import Path
 
 from defusedxml import DefusedXmlException
 from defusedxml import ElementTree as SafeET
-from PIL import Image
+from PIL import Image, UnidentifiedImageError
 
 from lanscape_atlas.errors import Invalid
 
@@ -70,12 +70,22 @@ def _pixel_limit_error(w: int, h: int) -> Invalid:
     return Invalid(f"image exceeds the pixel limit ({w}x{h} > {MAX_PIXELS} pixels)")
 
 
+def _open_expected(data: bytes, expected: str) -> Image.Image:
+    """Open data with the one decoder for its claimed format, so no other decoder runs.
+
+    Without formats=, Pillow tries every decoder it ships (TIFF, GIF, ...) before the
+    format is checked, so a file with the wrong bytes under a .png name ran them first.
+    """
+    try:
+        return Image.open(io.BytesIO(data), formats=(expected,))
+    except UnidentifiedImageError as exc:
+        raise Invalid(f"data is not a {expected} image") from exc
+
+
 def _raster_dimensions(data: bytes, ext: str) -> tuple[int, int]:
     expected = "PNG" if ext == "png" else "JPEG"
     try:
-        with Image.open(io.BytesIO(data)) as img:
-            if img.format != expected:
-                raise Invalid(f"data is not a {expected} image")
+        with _open_expected(data, expected) as img:
             # Image.open is lazy: img.size comes from the header, nothing is decoded yet.
             # Check the declared size before verify() decompresses the pixel data.
             w, h = img.size
@@ -83,7 +93,7 @@ def _raster_dimensions(data: bytes, ext: str) -> tuple[int, int]:
                 raise _pixel_limit_error(w, h)
             img.verify()
         # verify() invalidates the image; reopen to read the size.
-        with Image.open(io.BytesIO(data)) as img:
+        with _open_expected(data, expected) as img:
             w, h = img.size
     except Invalid:
         raise
