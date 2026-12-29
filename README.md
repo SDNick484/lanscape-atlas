@@ -560,7 +560,7 @@ never falls back to plain HTTP. Without it, atlas logs one warning at startup. W
 To set it up, as the service user on the app host:
 
 ```sh
-su -s /bin/sh lanscape -c '/opt/lanscape-atlas/venv/bin/lanscape-atlas router-fingerprint'
+su -s /bin/sh lanscape -c '/opt/lanscape-atlas/venv/bin/python -m lanscape_atlas router-fingerprint'
 ```
 
 The command makes a TLS handshake with the configured router and prints the certificate's
@@ -568,7 +568,7 @@ fingerprint; it sends no request and no password. Compare the output with the SH
 fingerprint your browser shows for the router's page (in the certificate details), so that
 you do not pin an impostor. Then set `ROUTER_TLS_SHA256` in `setup.env` and run the
 installer again, or set `tls_sha256` in `config.toml` on a manual install and restart. In
-[release mode](#release-mode) the program is under `/opt/lanscape-atlas/current/venv`.
+[release mode](#release-mode) use `/opt/lanscape-atlas/current/venv/bin/python` instead.
 
 A firmware update, a factory reset, or a renewed certificate can change the fingerprint.
 The `asusrouter` run then fails with "the router's certificate does not match". Read the
